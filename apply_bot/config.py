@@ -1,0 +1,174 @@
+"""Central configuration: paths, dynamic search profiles, LLM endpoint presets.
+
+Search profiles and the applicant letterhead are built from the interactive
+user profile (`user_profile.json`, created on first run) - nothing personal
+or search-specific is hardcoded here.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .user_profile import UserProfile, PROFILE_FILE, TRACK_SERVICE, TRACK_TECHNICAL
+
+ROOT = Path(__file__).resolve().parent.parent
+
+BEWERBUNGEN_DIR = ROOT / "bewerbungen"
+CVS_DIR = ROOT / "cvs"
+OUTBOX_DIR = ROOT / "bewerbungen"          # final docx files land here
+FALLBACK_DIR = ROOT / "application_queue"  # per-application folders for manual finishing
+STATE_FILE = ROOT / ".apply_bot_state.json"
+
+MAX_JOBS_PER_BOARD = int(os.environ.get("EMPLOYIM_MAX_JOBS", "25"))
+
+# ---------------------------------------------------------------------------
+# Dynamic profiles derived from the user profile.
+# ---------------------------------------------------------------------------
+_profile_cache: UserProfile | None = None
+
+
+def get_profile() -> UserProfile:
+    """Load (and cache) the user profile from disk."""
+    global _profile_cache
+    if _profile_cache is None:
+        _profile_cache = UserProfile.load()
+    return _profile_cache
+
+
+def set_profile(profile: UserProfile) -> None:
+    global _profile_cache
+    _profile_cache = profile
+
+
+def cv_for_track(track: str) -> Path | None:
+    """CV path for a track based on the user profile (None if not configured)."""
+    profile = get_profile()
+    rel = profile.cv_technical if track == TRACK_TECHNICAL else profile.cv_service
+    if not rel:
+        return None
+    path = Path(rel)
+    if not path.is_absolute():
+        path = ROOT / rel
+    return path
+
+
+def search_profiles() -> dict[str, dict]:
+    """One profile per track; keywords come from the user's position list."""
+    profile = get_profile()
+    tech: list[str] = []
+    svc: list[str] = []
+    tracks_by_title = {
+        title: track for title, track in _vocabulary_tracks()
+    }
+    for position in profile.positions:
+        track = tracks_by_title.get(position, TRACK_SERVICE)
+        (tech if track == TRACK_TECHNICAL else svc).append(position)
+
+    profiles: dict[str, dict] = {}
+    if tech:
+        profiles["technical"] = {"keywords": tech, "track": TRACK_TECHNICAL}
+    if svc:
+        profiles["service"] = {"keywords": svc, "track": TRACK_SERVICE}
+    return profiles
+
+
+def _vocabulary_tracks() -> list[tuple[str, str]]:
+    from .wizard import POSITION_VOCABULARY
+    return POSITION_VOCABULARY
+
+
+# Backwards-compat alias (empty until a profile exists)
+SEARCH_PROFILES: dict[str, dict] = {}
+
+
+def refresh_search_profiles() -> dict[str, dict]:
+    SEARCH_PROFILES.clear()
+    SEARCH_PROFILES.update(search_profiles())
+    return SEARCH_PROFILES
+
+
+# ---------------------------------------------------------------------------
+# LLM endpoint presets. All are OpenAI-compatible chat completions APIs.
+# Pick with EMPLOYIM_LLM_PRESET, override with EMPLOYIM_BASE_URL / EMPLOYIM_API_KEY /
+# EMPLOYIM_MODEL. See https://github.com/mnfst/awesome-free-llm-apis
+# ---------------------------------------------------------------------------
+LLM_PRESETS = {
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "meta-llama/llama-3.3-70b-instruct:free",
+        "note": "free API key at openrouter.ai",
+    },
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "model": "llama-3.3-70b-versatile",
+        "note": "free API key at console.groq.com",
+    },
+    "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "model": "gemini-2.0-flash",
+        "note": "free API key at aistudio.google.com",
+    },
+    "cerebras": {
+        "base_url": "https://api.cerebras.ai/v1",
+        "model": "llama-3.3-70b",
+        "note": "free API key at cloud.cerebras.ai",
+    },
+    "ollama": {
+        "base_url": "http://localhost:11434/v1",
+        "model": "llama3.1",
+        "note": "local, no key needed (ollama serve)",
+    },
+    "pollinations": {
+        "base_url": "https://text.pollinations.ai",
+        "model": "openai",
+        "note": "free, no key and no signup required",
+        "plain_text": True,
+    },
+}
+
+
+@dataclass
+class LLMConfig:
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    plain_text: bool = False
+
+    @classmethod
+    def from_env(cls) -> "LLMConfig":
+        preset_name = os.environ.get("EMPLOYIM_LLM_PRESET", "pollinations").lower()
+        preset = LLM_PRESETS.get(preset_name, LLM_PRESETS["pollinations"])
+        return cls(
+            base_url=os.environ.get("EMPLOYIM_BASE_URL", preset["base_url"]),
+            api_key=os.environ.get("EMPLOYIM_API_KEY", ""),
+            model=os.environ.get("EMPLOYIM_MODEL", preset["model"]),
+            plain_text=bool(preset.get("plain_text", False)),
+        )
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.model)
+
+
+@dataclass
+class Settings:
+    llm: LLMConfig = field(default_factory=LLMConfig.from_env)
+    location: str = ""
+    radius_km: int = 30
+    max_jobs: int = MAX_JOBS_PER_BOARD
+    dry_run: bool = False
+
+
+def settings_from_profile(profile: UserProfile) -> Settings:
+    return Settings(
+        llm=LLMConfig.from_env(),
+        location=profile.location_display(),
+        radius_km=profile.travel_radius_km,
+        max_jobs=MAX_JOBS_PER_BOARD,
+    )
+
+
+def ensure_dirs() -> None:
+    for d in (OUTBOX_DIR, FALLBACK_DIR, CVS_DIR):
+        d.mkdir(parents=True, exist_ok=True)

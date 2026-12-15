@@ -1,0 +1,206 @@
+"""CLI entry point: python -m apply_bot.main"""
+from __future__ import annotations
+
+import argparse
+import logging
+
+from .apply import prepare_application_folder, rewrite_readme_result
+from .browser_apply import assist_apply
+from .classifier import classify
+from .config import (FALLBACK_DIR, Settings, ensure_dirs, get_profile,
+                     refresh_search_profiles, set_profile,
+                     settings_from_profile)
+from .coverletter import generate_cover_letter
+from .docx_builder import build_docx
+from .llm import LLMClient, LLMError
+from .scraper import JobPosting, SeenStore, make_session
+from .scraper import arbeitsagentur, arbeitnow, linkedin, stepstone
+from .config import STATE_FILE
+from .wizard import run_setup
+
+log = logging.getLogger("apply_bot")
+
+BOARDS = {
+    "linkedin": linkedin.fetch_jobs,
+    "stepstone": stepstone.fetch_jobs,
+    "arbeitnow": arbeitnow.fetch_jobs,
+    "arbeitsagentur": arbeitsagentur.fetch_jobs,
+}
+
+
+def fallback_letter(job: JobPosting, track: str) -> str:
+    """Simple template letter used when no LLM endpoint is configured."""
+    company = job.company.strip() or "Sie"
+    return (
+        f"mit großem Interesse bewerbe ich mich auf die Stelle als {job.title} "
+        f"in {company}.\n\n"
+        f"Details zu meinem bisherigen Werdegang und Qualifikationen findet "
+        f"Ihr im angehängten Lebenslauf.\n\n"
+        f"Über eine Einladung zum näheren Kennenlernen freue ich mich sehr."
+    )
+
+
+def collect_jobs(settings: Settings, boards: list[str],
+                 profiles: list[str] | None = None) -> list[JobPosting]:
+    session = make_session()
+    jobs: list[JobPosting] = []
+    all_profiles = refresh_search_profiles()
+    selected = {name: prof for name, prof in all_profiles.items()
+                if profiles is None or name in profiles}
+    if not selected:
+        log.warning("no search profiles configured - nothing to search for")
+        return jobs
+    for profile_name, profile in selected.items():
+        for board in boards:
+            fetch = BOARDS[board]
+            log.info("scraping %s for profile '%s' ...", board, profile_name)
+            try:
+                found = fetch(session, settings.location,
+                              profile["keywords"], settings.max_jobs)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("board %s failed: %s", board, exc)
+                found = []
+            if not found:
+                log.info("  no results from %s (possibly bot-protected)", board)
+            for job in found:
+                job.track = profile["track"]  # tentative, classifier may override
+                jobs.append(job)
+    # global dedupe by url
+    seen_urls = set()
+    unique = []
+    for job in jobs:
+        key = job.url or (job.source + job.title + job.company)
+        if key not in seen_urls:
+            seen_urls.add(key)
+            unique.append(job)
+    return unique
+
+
+def run(settings: Settings, boards: list[str], include_seen: bool,
+        limit: int | None, mode: str = "save",
+        profiles: list[str] | None = None) -> int:
+    ensure_dirs()
+    seen = SeenStore(STATE_FILE)
+    llm = LLMClient(settings.llm) if settings.llm.configured else None
+    if llm is None:
+        log.warning("No LLM configured -> using template fallback letters. "
+                    "Set EMPLOYIM_API_KEY (see README) for tailored letters.")
+
+    jobs = collect_jobs(settings, boards, profiles)
+    log.info("collected %d unique postings", len(jobs))
+
+    prepared = 0
+    for job in jobs:
+        if not include_seen and seen.is_seen(job.job_id):
+            log.debug("skipping seen job: %s", job.title)
+            continue
+        seen.add(job.job_id)
+
+        track = classify(job, llm) or (job.track if job.title else None)
+        if track not in ("technical", "service"):
+            log.info("rejecting: %s (%s)", job.title, job.company)
+            continue
+        log.info("MATCH [%s]: %s @ %s", track, job.title, job.company)
+
+        try:
+            if llm is not None:
+                letter = generate_cover_letter(job, track, llm)
+            else:
+                letter = fallback_letter(job, track)
+        except LLMError as exc:
+            log.error("letter generation failed (%s), using fallback", exc)
+            letter = fallback_letter(job, track)
+
+        docx_path = build_docx(job, track, letter)
+        folder = prepare_application_folder(job, track, docx_path)
+        prepared += 1
+
+        if mode == "assist":
+            auto_ok, auto_msg = assist_apply(job)
+            rewrite_readme_result(folder, auto_ok, auto_msg)
+            print(f"  -> assist: {auto_msg}")
+
+        print(f"  -> {docx_path.name}\n     queue folder: {folder}")
+
+        if limit and prepared >= limit:
+            break
+
+    seen.save()
+    print(f"\nDone. {prepared} application(s) prepared in {FALLBACK_DIR}.")
+    return prepared
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="employim job application bot")
+    parser.add_argument("--location", default=None,
+                        help="override city/ZIP from the profile for this run")
+    parser.add_argument("--radius", type=int, default=None, help="radius in km")
+    parser.add_argument("--boards", default="linkedin,stepstone,arbeitnow,arbeitsagentur",
+                        help="comma-separated board list")
+    parser.add_argument("--limit", type=int, default=None,
+                        help="stop after N prepared applications")
+    parser.add_argument("--include-seen", action="store_true",
+                        help="also process jobs seen in previous runs")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="only collect and classify, do not write files")
+    parser.add_argument("--mode", choices=("save", "assist"), default="save",
+                        help="save: prepare folders/README only; assist: "
+                             "additionally open Chrome, pre-fill the form "
+                             "up to the first human check, then hand over")
+    parser.add_argument("--profiles", default=None,
+                        help="comma-separated track names ('technical', "
+                             "'service') - default: all configured tracks")
+    parser.add_argument("--setup", action="store_true",
+                        help="(re)run the interactive first-time setup")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s %(message)s",
+    )
+
+    # Interactive setup: runs on first start, or when --setup is given.
+    profile = run_setup(force=args.setup)
+    set_profile(profile)
+    if not profile.is_complete():
+        print("Profile is incomplete - please finish the setup (python -m apply_bot.main --setup).")
+        return 1
+
+    settings = settings_from_profile(profile)
+    if args.location:
+        settings.location = args.location
+    if args.radius:
+        settings.radius_km = args.radius
+    settings.dry_run = args.dry_run
+
+    boards = [b.strip() for b in args.boards.split(",") if b.strip() in BOARDS]
+    if not boards:
+        print("no valid boards selected")
+        return 1
+
+    profiles = None
+    if args.profiles:
+        profiles = [p.strip() for p in args.profiles.split(",") if p.strip()]
+        unknown = [p for p in profiles if p not in ("technical", "service")]
+        if unknown:
+            print(f"unknown track(s): {', '.join(unknown)} "
+                  f"(available: technical, service)")
+            return 1
+
+    if args.dry_run:
+        jobs = collect_jobs(settings, boards, profiles)
+        llm = LLMClient(settings.llm) if settings.llm.configured else None
+        for job in jobs:
+            track = classify(job, llm) or job.track
+            print(f"[{track or 'reject':>9}] {job.title} @ {job.company} "
+                  f"({job.source}) {job.url}")
+        return 0
+
+    run(settings, boards, args.include_seen, args.limit,
+        mode=args.mode, profiles=profiles)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,26 @@
+# Local state
+user_profile.json
+.apply_bot_state.json
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Personal documents (never commit these!)
+bewerbungen/
+cvs/
+zeugnisse/
+application_queue/
+_scratch/
+_cleared_*/
+_rejected/
+*.pdf
+*.docx
+
+# Editor / OS
+.vscode/
+Thumbs.db
+.DS_Store
