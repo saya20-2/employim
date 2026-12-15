@@ -89,9 +89,25 @@ fetched.
 
 Currently supported:
 
-| industry | portal        | triggered by titles like                        |
-|----------|---------------|-------------------------------------------------|
-| aviation | career.aero   | Pilot, First Officer, Cabin Crew, Avionics ...  |
+| industry | portal | triggered by titles like |
+|----------|--------|--------------------------|
+| aviation | career.aero | Pilot, First Officer, Cabin Crew, Avionics ... |
+| IT & software | RemoteOK (remote jobs worldwide) | IT-Techniker, Helpdesk, Software Developer, DevOps ... |
+| medical | Jobicy healthcare filter | Pflegefachkraft, Nurse, Physician, MFA ... |
+| accounting & finance | Jobicy finance filter | Buchhalter, Accountant, Bookkeeper, Tax ... |
+| sales | Jobicy sales filter | Vertriebsmitarbeiter, Sales Manager, Account Executive ... |
+| engineering | Jobicy engineering filter | Ingenieur, Mechanical/Electrical/Civil Engineer ... |
+| education | Jobicy education filter | Lehrer, Teacher, Tutor, Professor ... |
+| government / public sector | ReliefWeb (UN, NGOs, public programmes) | Verwaltungsmitarbeiter, Public Administrator, Policy Analyst ... |
+
+Notes:
+
+- RemoteOK and Jobicy are remote-first boards (Jobicy skews US/UK/EU-remote),
+  so - like career.aero - they are not hard-filtered by your city.
+- National government portals (USAJOBS, UK civil service) reject scripted
+  access, so ReliefWeb stands in for the public-sector/government field.
+- Jobicy postings are matched against your position keywords first, then
+  filled up with other openings from the same industry.
 
 ### Adding an industry portal
 

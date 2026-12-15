@@ -25,20 +25,20 @@ from .user_profile import TRACK_SERVICE, TRACK_TECHNICAL, UserProfile
 # ---------------------------------------------------------------------------
 POSITION_VOCABULARY_DE: List[Tuple[str, str, str]] = [
     # technical / IT
-    ("IT-Techniker", TRACK_TECHNICAL, ""),
-    ("IT-Servicetechniker", TRACK_TECHNICAL, ""),
-    ("IT-Supportmitarbeiter", TRACK_TECHNICAL, ""),
-    ("Helpdesk-Mitarbeiter", TRACK_TECHNICAL, ""),
-    ("1st Level Support", TRACK_TECHNICAL, ""),
-    ("2nd Level Support", TRACK_TECHNICAL, ""),
-    ("Desktop-Support", TRACK_TECHNICAL, ""),
-    ("Field Service Technician", TRACK_TECHNICAL, ""),
-    ("Systemtechniker", TRACK_TECHNICAL, ""),
-    ("IT-Systemelektroniker", TRACK_TECHNICAL, ""),
-    ("Fachinformatiker", TRACK_TECHNICAL, ""),
-    ("Anwendungsdeveloper", TRACK_TECHNICAL, ""),
-    ("Testmanager IT", TRACK_TECHNICAL, ""),
-    ("DevOps Engineer", TRACK_TECHNICAL, ""),
+    ("IT-Techniker", TRACK_TECHNICAL, "it"),
+    ("IT-Servicetechniker", TRACK_TECHNICAL, "it"),
+    ("IT-Supportmitarbeiter", TRACK_TECHNICAL, "it"),
+    ("Helpdesk-Mitarbeiter", TRACK_TECHNICAL, "it"),
+    ("1st Level Support", TRACK_TECHNICAL, "it"),
+    ("2nd Level Support", TRACK_TECHNICAL, "it"),
+    ("Desktop-Support", TRACK_TECHNICAL, "it"),
+    ("Field Service Technician", TRACK_TECHNICAL, "it"),
+    ("Systemtechniker", TRACK_TECHNICAL, "it"),
+    ("IT-Systemelektroniker", TRACK_TECHNICAL, "it"),
+    ("Fachinformatiker", TRACK_TECHNICAL, "it"),
+    ("Anwendungsdeveloper", TRACK_TECHNICAL, "it"),
+    ("Testmanager IT", TRACK_TECHNICAL, "it"),
+    ("DevOps Engineer", TRACK_TECHNICAL, "it"),
     # aviation (activates the career.aero portal)
     ("Pilot", TRACK_TECHNICAL, "aviation"),
     ("Fluggeraetemechaniker", TRACK_TECHNICAL, "aviation"),
@@ -65,22 +65,53 @@ POSITION_VOCABULARY_DE: List[Tuple[str, str, str]] = [
     ("Aushilfe", TRACK_SERVICE, ""),
     ("Empfangsmitarbeiter", TRACK_SERVICE, ""),
     ("Hotelfachmann", TRACK_SERVICE, ""),
+    # medical (activates the Jobicy healthcare board)
+    ("Pflegefachkraft", TRACK_TECHNICAL, "medical"),
+    ("Gesundheits- und Krankenpfleger", TRACK_TECHNICAL, "medical"),
+    ("Altenpfleger", TRACK_TECHNICAL, "medical"),
+    ("Arzt", TRACK_TECHNICAL, "medical"),
+    ("Physiotherapeut", TRACK_TECHNICAL, "medical"),
+    ("Medizinische Fachangestellte", TRACK_SERVICE, "medical"),
+    # accounting / finance (activates the Jobicy accounting board)
+    ("Buchhalter", TRACK_TECHNICAL, "accounting"),
+    ("Bilanzbuchhalter", TRACK_TECHNICAL, "accounting"),
+    ("Steuerfachangestellter", TRACK_TECHNICAL, "accounting"),
+    ("Sachbearbeiter Buchhaltung", TRACK_TECHNICAL, "accounting"),
+    ("Finanzassistent", TRACK_TECHNICAL, "accounting"),
+    # sales (activates the Jobicy sales board)
+    ("Vertriebsmitarbeiter", TRACK_SERVICE, "sales"),
+    ("Aussenverkaeufer", TRACK_SERVICE, "sales"),
+    ("Handelsvertreter", TRACK_SERVICE, "sales"),
+    ("Sales Manager", TRACK_TECHNICAL, "sales"),
+    ("Key Account Manager", TRACK_TECHNICAL, "sales"),
+    # engineering (activates the Jobicy engineering board)
+    ("Ingenieur", TRACK_TECHNICAL, "engineering"),
+    ("Elektroingenieur", TRACK_TECHNICAL, "engineering"),
+    ("Mechatroniker", TRACK_TECHNICAL, "engineering"),
+    # education (activates the Jobicy education board)
+    ("Lehrer", TRACK_SERVICE, "education"),
+    ("Grundschullehrer", TRACK_SERVICE, "education"),
+    ("Erzieher", TRACK_SERVICE, "education"),
+    # government / public sector (activates the ReliefWeb board)
+    ("Verwaltungsmitarbeiter", TRACK_SERVICE, "government"),
+    ("Verwaltungsfachangestellter", TRACK_TECHNICAL, "government"),
+    ("Sachbearbeiter oeffentliche Verwaltung", TRACK_TECHNICAL, "government"),
 ]
 
 POSITION_VOCABULARY_EN: List[Tuple[str, str, str]] = [
     # technical / IT
-    ("IT Technician", TRACK_TECHNICAL, ""),
-    ("IT Support Specialist", TRACK_TECHNICAL, ""),
-    ("Helpdesk Agent", TRACK_TECHNICAL, ""),
-    ("1st Level Support", TRACK_TECHNICAL, ""),
-    ("2nd Level Support", TRACK_TECHNICAL, ""),
-    ("Desktop Support", TRACK_TECHNICAL, ""),
-    ("Field Service Technician", TRACK_TECHNICAL, ""),
-    ("Systems Administrator", TRACK_TECHNICAL, ""),
-    ("Network Administrator", TRACK_TECHNICAL, ""),
-    ("Software Developer", TRACK_TECHNICAL, ""),
-    ("QA Engineer", TRACK_TECHNICAL, ""),
-    ("DevOps Engineer", TRACK_TECHNICAL, ""),
+    ("IT Technician", TRACK_TECHNICAL, "it"),
+    ("IT Support Specialist", TRACK_TECHNICAL, "it"),
+    ("Helpdesk Agent", TRACK_TECHNICAL, "it"),
+    ("1st Level Support", TRACK_TECHNICAL, "it"),
+    ("2nd Level Support", TRACK_TECHNICAL, "it"),
+    ("Desktop Support", TRACK_TECHNICAL, "it"),
+    ("Field Service Technician", TRACK_TECHNICAL, "it"),
+    ("Systems Administrator", TRACK_TECHNICAL, "it"),
+    ("Network Administrator", TRACK_TECHNICAL, "it"),
+    ("Software Developer", TRACK_TECHNICAL, "it"),
+    ("QA Engineer", TRACK_TECHNICAL, "it"),
+    ("DevOps Engineer", TRACK_TECHNICAL, "it"),
     # aviation (activates the career.aero portal)
     ("Pilot", TRACK_TECHNICAL, "aviation"),
     ("First Officer", TRACK_TECHNICAL, "aviation"),
@@ -105,6 +136,35 @@ POSITION_VOCABULARY_EN: List[Tuple[str, str, str]] = [
     ("Cashier", TRACK_SERVICE, ""),
     ("Receptionist", TRACK_SERVICE, ""),
     ("Hotel Staff", TRACK_SERVICE, ""),
+    # medical (activates the Jobicy healthcare board)
+    ("Registered Nurse", TRACK_TECHNICAL, "medical"),
+    ("Nurse Practitioner", TRACK_TECHNICAL, "medical"),
+    ("Physician", TRACK_TECHNICAL, "medical"),
+    ("Medical Assistant", TRACK_SERVICE, "medical"),
+    ("Radiologic Technologist", TRACK_TECHNICAL, "medical"),
+    ("Physical Therapist", TRACK_TECHNICAL, "medical"),
+    # accounting / finance (activates the Jobicy accounting board)
+    ("Accountant", TRACK_TECHNICAL, "accounting"),
+    ("Bookkeeper", TRACK_TECHNICAL, "accounting"),
+    ("Tax Assistant", TRACK_TECHNICAL, "accounting"),
+    ("Financial Analyst", TRACK_TECHNICAL, "accounting"),
+    # sales (activates the Jobicy sales board)
+    ("Sales Manager", TRACK_TECHNICAL, "sales"),
+    ("Account Executive", TRACK_TECHNICAL, "sales"),
+    ("Sales Representative", TRACK_SERVICE, "sales"),
+    ("Business Development Manager", TRACK_TECHNICAL, "sales"),
+    # engineering (activates the Jobicy engineering board)
+    ("Mechanical Engineer", TRACK_TECHNICAL, "engineering"),
+    ("Electrical Engineer", TRACK_TECHNICAL, "engineering"),
+    ("Civil Engineer", TRACK_TECHNICAL, "engineering"),
+    # education (activates the Jobicy education board)
+    ("Teacher", TRACK_SERVICE, "education"),
+    ("Professor", TRACK_SERVICE, "education"),
+    ("Tutor", TRACK_SERVICE, "education"),
+    # government / public sector (activates the ReliefWeb board)
+    ("Public Administrator", TRACK_TECHNICAL, "government"),
+    ("Policy Analyst", TRACK_TECHNICAL, "government"),
+    ("Program Officer", TRACK_SERVICE, "government"),
 ]
 
 

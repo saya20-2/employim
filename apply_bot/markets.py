@@ -129,6 +129,73 @@ INDUSTRIES: Dict[str, Industry] = {
         ),
         board="career_aero",
     ),
+    "it": Industry(
+        key="it",
+        label="IT & software (RemoteOK)",
+        keywords=(
+            "it support", "it-techniker", "helpdesk", "help desk",
+            "software", "developer", "devops", "informatik",
+            "systemtechniker", "systemadministrator", "it systemhaus",
+            "programmier", "webentwickler", "qa engineer", "testmanager",
+        ),
+        board="remoteok",
+    ),
+    "medical": Industry(
+        key="medical",
+        label="Medical & healthcare (Jobicy)",
+        keywords=(
+            "pflege", "krankenschwester", "arzthelfer", "medizin",
+            "gesundheit", "nurse", "nursing", "medical", "physician",
+            "clinical", "healthcare", "therapeut", "mfa", "mtra",
+        ),
+        board="jobicy_health",
+    ),
+    "accounting": Industry(
+        key="accounting",
+        label="Accounting & finance (Jobicy)",
+        keywords=(
+            "buchhaltung", "buchhalter", "controlling", "finanz",
+            "steuer", "accounting", "accountant", "bookkeep", "finance",
+            "financial", "tax", "audit", "payroll",
+        ),
+        board="jobicy_accounting",
+    ),
+    "sales": Industry(
+        key="sales",
+        label="Sales (Jobicy)",
+        keywords=(
+            "vertrieb", "aussendienst", "handelsvertreter", "sales",
+            "account executive", "business development", "key account",
+        ),
+        board="jobicy_sales",
+    ),
+    "engineering": Industry(
+        key="engineering",
+        label="Engineering (Jobicy)",
+        keywords=(
+            "ingenieur", "maschinenbau", "elektrotechnik", "construct",
+            "engineer", "mechanical", "electrical", "civil",
+        ),
+        board="jobicy_engineering",
+    ),
+    "education": Industry(
+        key="education",
+        label="Education (Jobicy)",
+        keywords=(
+            "lehrer", "erzieher", "schule", "unterricht", "teacher",
+            "tutor", "professor", "docent", "education",
+        ),
+        board="jobicy_education",
+    ),
+    "government": Industry(
+        key="government",
+        label="Public sector & government (ReliefWeb)",
+        keywords=(
+            "verwaltung", "beamte", "oeffentliche", "public sector",
+            "government", "municipal", "civic", "policy", "public administration",
+        ),
+        board="reliefweb",
+    ),
 }
 
 

@@ -14,8 +14,8 @@ from .coverletter import generate_cover_letter
 from .docx_builder import build_docx
 from .llm import LLMClient, LLMError
 from .scraper import JobPosting, SeenStore, make_session
-from .scraper import (arbeitsagentur, arbeitnow, career_aero, linkedin,
-                      stepstone)
+from .scraper import (arbeitsagentur, arbeitnow, career_aero, jobicy,
+                      linkedin, reliefweb, remoteok, stepstone)
 from .config import STATE_FILE
 from .markets import INDUSTRIES, country, language_for
 from .wizard import run_setup
@@ -34,6 +34,13 @@ BOARDS = {
 # the gating happens during setup and is stored in profile.industries.
 BOARDS_INDUSTRIES = {
     "career_aero": career_aero.fetch_jobs,
+    "remoteok": remoteok.fetch_jobs,
+    "jobicy_health": jobicy.fetch_health_jobs,
+    "jobicy_accounting": jobicy.fetch_accounting_jobs,
+    "jobicy_sales": jobicy.fetch_sales_jobs,
+    "jobicy_engineering": jobicy.fetch_engineering_jobs,
+    "jobicy_education": jobicy.fetch_education_jobs,
+    "reliefweb": reliefweb.fetch_jobs,
 }
 
 
