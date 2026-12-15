@@ -24,10 +24,5 @@ def to_display(text: str) -> str:
 def fold(text: str) -> str:
     """Lowercase + strip umlauts/punctuation for fuzzy comparisons."""
     text = to_ascii(text).lower()
-    out = []
-    for ch in text:
-        if ch.isalnum():
-            out.append(ch)
-        elif ch in " -_.&/":
-            out.append(" ")
-    return " ".join(" ".join(out).split())
+    chars = (ch if ch.isalnum() else " " for ch in text)
+    return " ".join("".join(chars).split())

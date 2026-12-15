@@ -32,8 +32,10 @@ class UserProfile:
     background: str = ""                             # free-text CV facts for the letter LLM
 
     # --- search ------------------------------------------------------------
+    country: str = ""                                   # see apply_bot/markets.py
     positions: List[str] = field(default_factory=list)   # desired job titles, free text
-    location: str = ""                                  # city name or German ZIP
+    industries: List[str] = field(default_factory=list)  # e.g. ["aviation"] - gates industry portals
+    location: str = ""                                  # city name or postal code
     radius_km: int = 30
     commute_minutes: int = 45                          # rush-hour commute tolerance
     preferred_transport: str = "car"                   # "car" | "public"
@@ -77,7 +79,7 @@ class UserProfile:
 
     def is_complete(self) -> bool:
         return bool(
-            self.name and self.street and self.postal_code and self.city
+            self.country and self.name and self.street and self.city
             and self.email and self.positions and self.location
         )
 

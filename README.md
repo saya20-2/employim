@@ -1,15 +1,19 @@
 # employim - job application bot
 
-Automated pipeline that finds job openings, classifies them, and drafts tailored
-German cover letters (.docx) plus a ready-to-submit application folder for each hit.
+Country-agnostic automated pipeline that finds job openings, classifies them, and
+drafts tailored cover letters (.docx) plus a ready-to-submit application folder
+for each hit.
 
 1. **scrapes** job openings from LinkedIn (guest API), the Bundesagentur fuer Arbeit,
-   Arbeitnow, and StepStone (attempted but usually bot-protected - see limitations),
+   Arbeitnow, StepStone (attempted but usually bot-protected - see limitations), and
+   industry portals that match your field (e.g. aviation -> career.aero),
 2. **filters & classifies** each posting with an LLM into one of the tracks defined
    during setup (`technical`, `service`, ...),
-3. **generates a tailored German cover letter** via any OpenAI-compatible LLM endpoint
+3. **generates a tailored cover letter** in the language of your selected country
+   (German or English) via any OpenAI-compatible LLM endpoint
    (see https://github.com/mnfst/awesome-free-llm-apis),
-4. **builds a .docx** named like `bewerbung_<company>_<position>.docx` in `bewerbungen/`,
+4. **builds a .docx** named `bewerbung_<company>_<position>.docx` (German) or
+   `application_<company>_<position>.docx` (English) in `bewerbungen/`,
 5. **picks the matching CV** you mapped to each track during setup,
 6. **queues the application**: every hit also lands in a folder under
    `application_queue/` containing the cover letter, the matching CV and a
@@ -24,14 +28,23 @@ python -m apply_bot.main
 
 On first run a short interactive setup walks you through:
 
+- **the country** you are searching for jobs in - everything downstream adapts
+  to it (position vocabulary, postal-code validation, default job boards,
+  cover-letter language). Typos are matched automatically ("schwiiz", "US",
+  "de" ...);
+- **the positions you are looking for** - free text, validated and fuzzy-matched
+  to a built-in vocabulary of common job titles for your country (typos are
+  tolerated), each matched title is assigned a track (`technical` or `service`);
+  if your positions belong to a specific industry (e.g. aviation), the matching
+  industry portal is activated (see below),
+- **your location** (city name or postal code - the format is validated per
+  country, e.g. 5-digit German ZIP, US ZIP+4, UK postcode),
+- **your commute** - how many minutes rush hour takes you to work, by car or
+  public transit, and which method you prefer (your search radius is derived
+  from that),
 - **your contact details** (name, address, phone, email) for the letterhead,
-- **the positions you are looking for** - free text, validated and fuzzy-matched to a
-  built-in vocabulary of common German job titles (typos are tolerated), each matched
-  title is assigned a track (`technical` or `service`),
-- **your location** (city or 5-digit German ZIP code),
-- **your commute** - how many minutes rush hour takes you to work and by car or public
-  transit (your preferred travel radius is derived from that),
-- **your CVs** - list the PDFs found in `cvs/` and pick which one belongs to which track.
+- **your CVs** - list the PDFs found in `cvs/` and pick which one belongs to
+  which track.
 
 Everything is stored in `user_profile.json` (git-ignored, stays on your machine).
 Re-run the wizard any time with:
@@ -66,6 +79,46 @@ $env:EMPLOYIM_LLM_PRESET = "groq"
 $env:EMPLOYIM_API_KEY    = "gsk_..."
 ```
 
+## Industry portals
+
+Some industries have dedicated job boards that generic scrapers miss. They are
+**only queried when the positions you entered actually belong to that industry** -
+the setup decides this from your position titles and stores the result in your
+profile. If you did not request anything in that industry, the portal is never
+fetched.
+
+Currently supported:
+
+| industry | portal        | triggered by titles like                        |
+|----------|---------------|-------------------------------------------------|
+| aviation | career.aero   | Pilot, First Officer, Cabin Crew, Avionics ...  |
+
+### Adding an industry portal
+
+1. Add an `Industry(...)` entry to `INDUSTRIES` in `apply_bot/markets.py`
+   (key, label, trigger keywords, board name, optional country restriction).
+2. Add a scraper module `apply_bot/scraper/<board>.py` exposing
+   `fetch_jobs(session, location, keywords, max_jobs) -> list[JobPosting]`
+   (copy `scraper/arbeitnow.py` as a starting point).
+3. Register it in `BOARDS_INDUSTRIES` in `apply_bot/main.py`
+   (`"<board>": <board>.fetch_jobs`).
+4. If relevant, tag matching entries in the position vocabulary in
+   `apply_bot/wizard.py` with your industry key so the setup activates it.
+
+## Adding a country
+
+Add a `Country(...)` entry to `COUNTRIES` in `apply_bot/markets.py`:
+
+- `key`, `label`, `aliases` (alternative spellings accepted as input),
+- `language` - `"de"` or `"en"`; drives the position vocabulary, the classifier
+  and cover-letter language,
+- `postal_pattern` / `postal_hint` - regex used to validate the location input,
+- `boards` - default generic job boards for this country (used when `--boards`
+  is not given).
+
+Then add the position vocabulary entries for the new language/region in
+`apply_bot/wizard.py` if `"de"`/`"en"` is not enough.
+
 ## Usage
 
 ```powershell
@@ -83,17 +136,24 @@ python -m apply_bot.main --setup        # re-run the interactive wizard
 # key options
 #   --location CITY   override the configured location for this run
 #   --radius KM       override the derived travel radius for this run
-#   --boards LIST     comma-separated: linkedin,stepstone,arbeitnow,arbeitsagentur
+#   --boards LIST     comma-separated generic boards; default: the boards
+#                     configured for your country (apply_bot/markets.py).
+#                     Industry portals are added automatically when needed.
 #   --limit N         cap jobs per board
 #   --profiles LIST   only search these tracks (from your setup)
 #   --dry-run         print matches, write nothing
 #   --include-seen    re-consider jobs seen in earlier runs
+#   --mode assist     also open Chrome and pre-fill forms up to the first
+#                     human check, then hand over to you
 ```
 
 ## Known limitations
 
 - LinkedIn and StepStone aggressively bot-protect their sites; those scrapers are
-  best-effort and may stop working. Arbeitnow and the BA feed are the reliable ones.
+  best-effort and may stop working. Arbeitnow, the BA feed and career.aero are
+  the reliable ones.
+- Position vocabularies ship for German- and English-speaking markets; other
+  languages need new vocabulary entries (see "Adding a country").
 - Automating the actual submission (login, captcha) is deliberately **not** done -
   it would violate the job boards' terms of service. Use the `application_queue/`
   folders to submit manually with one click.

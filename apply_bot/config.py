@@ -59,7 +59,7 @@ def search_profiles() -> dict[str, dict]:
     tech: list[str] = []
     svc: list[str] = []
     tracks_by_title = {
-        title: track for title, track in _vocabulary_tracks()
+        title: track for title, track, _industry in _vocabulary_tracks()
     }
     for position in profile.positions:
         track = tracks_by_title.get(position, TRACK_SERVICE)
@@ -73,9 +73,17 @@ def search_profiles() -> dict[str, dict]:
     return profiles
 
 
-def _vocabulary_tracks() -> list[tuple[str, str]]:
-    from .wizard import POSITION_VOCABULARY
-    return POSITION_VOCABULARY
+def _vocabulary_tracks() -> list[tuple[str, str, str]]:
+    """(title, track, industry) triples in the profile's country language."""
+    from .markets import language_for
+    from .wizard import vocabulary_for
+    return vocabulary_for(language_for(get_profile().country))
+
+
+def boards_for_profile() -> list[str]:
+    """Default job boards for the country chosen during setup."""
+    from .markets import country
+    return list(country(get_profile().country).boards)
 
 
 # Backwards-compat alias (empty until a profile exists)

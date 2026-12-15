@@ -1,7 +1,8 @@
-"""Build the application .docx following the layout of bewerbungen/*.docx.
+"""Build the application .docx following the layout of the outbox letters.
 
-Strategy: open an existing letter as a template (keeps fonts/styles), clear the
-body, then re-populate it with the letterhead, date, salutation and body.
+Strategy: open an existing letter as a template (keeps fonts/styles), clear
+the body, then re-populate it with the letterhead, date, salutation and body.
+Letter language and filename follow the configured country (see markets.py).
 """
 from __future__ import annotations
 
@@ -14,7 +15,8 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from .config import get_profile, OUTBOX_DIR, BEWERBUNGEN_DIR
-from .coverletter import today_de
+from .coverletter import build_salutation, closing_line, today_for
+from .markets import language_for
 from .scraper.base import JobPosting, TRACK_TECHNICAL
 
 log = logging.getLogger(__name__)
@@ -31,8 +33,8 @@ TRACK_LABEL = {
 
 def slugify(text: str) -> str:
     text = text.lower()
-    text = (text.replace("ä", "ae").replace("ö", "oe")
-                .replace("ü", "ue").replace("ß", "ss"))
+    text = (text.replace("\u00e4", "ae").replace("\u00f6", "oe")
+                .replace("\u00fc", "ue").replace("\u00df", "ss"))
     text = re.sub(r"[^a-z0-9]+", "_", text)
     return text.strip("_")[:40] or "stelle"
 
@@ -87,12 +89,14 @@ def build_docx(job: JobPosting, track: str, letter_text: str) -> Path:
     _add(doc, "")
 
     # --- date / salutation ---------------------------------------------------
-    _add(doc, f"{applicant['location_for_date_display']}, den {today_de()}")
+    lang = language_for(get_profile().country)
+    city = applicant["location_for_date_display"]
+    if lang == "de":
+        _add(doc, f"{city}, den {today_for('de')}")
+    else:
+        _add(doc, f"{city}, {today_for('en')}")
     _add(doc, "")
-
-    company = job.company.strip() or "Sie"
-    salutation = f"Sehr geehrte Damen und Herren von {company},"
-    _add(doc, salutation)
+    _add(doc, build_salutation(job.company))
     _add(doc, "")
 
     # --- body ---------------------------------------------------------------
@@ -102,12 +106,13 @@ def build_docx(job: JobPosting, track: str, letter_text: str) -> Path:
         _add(doc, "")
 
     # --- closing -------------------------------------------------------------
-    _add(doc, "Mit freundlichen Grüßen")
+    _add(doc, closing_line())
     _add(doc, applicant["name"])
 
     # --- save ----------------------------------------------------------------
     OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
-    filename = f"bewerbung_{slugify(job.company)}_{slugify(job.title)}.docx"
+    prefix = "bewerbung_" if lang == "de" else "application_"
+    filename = f"{prefix}{slugify(job.company)}_{slugify(job.title)}.docx"
     target = OUTBOX_DIR / filename
     counter = 2
     while target.exists():

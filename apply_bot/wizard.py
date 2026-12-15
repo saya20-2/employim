@@ -1,59 +1,119 @@
 """Interactive first-run setup: asks for all search + personal details and
 stores them in user_profile.json (gitignored).
 
-Position input is validated and fuzzy-matched against a vocabulary of common
-German job titles, so typos like "IT Technikerr" or "Kellrene" still land on
-the closest known position.
+The first question is which country you are searching in - everything else
+(position vocabulary, postal-code format, default job boards, cover-letter
+language) adapts to it. Position input is validated and fuzzy-matched
+against a vocabulary of common job titles, so typos like "IT Technikerr"
+or "Kellrene" still land on the closest known position. Positions that
+belong to an industry (e.g. aviation) activate that industry's job portal.
 """
 from __future__ import annotations
 
-import getpass
 import re
-import sys
 from difflib import SequenceMatcher
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
-from .user_profile import UserProfile, TRACK_SERVICE, TRACK_TECHNICAL
+from .markets import COUNTRIES, Country, INDUSTRIES, is_valid_postal, match_country
+from .user_profile import TRACK_SERVICE, TRACK_TECHNICAL, UserProfile
 
 # ---------------------------------------------------------------------------
-# Position vocabulary. Each entry is (canonical title, track) - the track
-# decides which CV the bot attaches. Kept intentionally generic.
+# Position vocabularies per language. Each entry is
+# (canonical title, track, industry) - the track decides which CV the bot
+# attaches, the industry ("" = none) can activate an industry portal.
+# Kept intentionally generic.
 # ---------------------------------------------------------------------------
-POSITION_VOCABULARY: List[tuple[str, str]] = [
+POSITION_VOCABULARY_DE: List[Tuple[str, str, str]] = [
     # technical / IT
-    ("IT-Techniker", TRACK_TECHNICAL),
-    ("IT-Servicetechniker", TRACK_TECHNICAL),
-    ("IT-Supportmitarbeiter", TRACK_TECHNICAL),
-    ("Helpdesk-Mitarbeiter", TRACK_TECHNICAL),
-    ("1st Level Support", TRACK_TECHNICAL),
-    ("2nd Level Support", TRACK_TECHNICAL),
-    ("Desktop-Support", TRACK_TECHNICAL),
-    ("Field Service Technician", TRACK_TECHNICAL),
-    ("Systemtechniker", TRACK_TECHNICAL),
-    ("IT-Systemelektroniker", TRACK_TECHNICAL),
-    ("Fachinformatiker", TRACK_TECHNICAL),
-    ("Anwendungsdeveloper", TRACK_TECHNICAL),
-    ("Testmanager IT", TRACK_TECHNICAL),
-    ("DevOps Engineer", TRACK_TECHNICAL),
+    ("IT-Techniker", TRACK_TECHNICAL, ""),
+    ("IT-Servicetechniker", TRACK_TECHNICAL, ""),
+    ("IT-Supportmitarbeiter", TRACK_TECHNICAL, ""),
+    ("Helpdesk-Mitarbeiter", TRACK_TECHNICAL, ""),
+    ("1st Level Support", TRACK_TECHNICAL, ""),
+    ("2nd Level Support", TRACK_TECHNICAL, ""),
+    ("Desktop-Support", TRACK_TECHNICAL, ""),
+    ("Field Service Technician", TRACK_TECHNICAL, ""),
+    ("Systemtechniker", TRACK_TECHNICAL, ""),
+    ("IT-Systemelektroniker", TRACK_TECHNICAL, ""),
+    ("Fachinformatiker", TRACK_TECHNICAL, ""),
+    ("Anwendungsdeveloper", TRACK_TECHNICAL, ""),
+    ("Testmanager IT", TRACK_TECHNICAL, ""),
+    ("DevOps Engineer", TRACK_TECHNICAL, ""),
+    # aviation (activates the career.aero portal)
+    ("Pilot", TRACK_TECHNICAL, "aviation"),
+    ("Fluggeraetemechaniker", TRACK_TECHNICAL, "aviation"),
+    ("Luftfahrttechniker", TRACK_TECHNICAL, "aviation"),
+    ("Avionikelektroniker", TRACK_TECHNICAL, "aviation"),
+    ("Flugdisponent", TRACK_TECHNICAL, "aviation"),
+    ("Cabin Crew", TRACK_SERVICE, "aviation"),
+    ("Flugbegleiter", TRACK_SERVICE, "aviation"),
     # service / retail / gastronomy
-    ("Bartender", TRACK_SERVICE),
-    ("Barkeeper", TRACK_SERVICE),
-    ("Barista", TRACK_SERVICE),
-    ("Kellner", TRACK_SERVICE),
-    ("Servicekraft", TRACK_SERVICE),
-    ("Koch", TRACK_SERVICE),
-    ("Kellereifachverk\u00e4ufer", TRACK_SERVICE),
-    ("Verkaufsmitarbeiter", TRACK_SERVICE),
-    ("Verk\u00e4ufer", TRACK_SERVICE),
-    ("Verkaufshelfer", TRACK_SERVICE),
-    ("Regalpflege", TRACK_SERVICE),
-    ("Lagerhelfer", TRACK_SERVICE),
-    ("Kassierer", TRACK_SERVICE),
-    ("Filialmitarbeiter", TRACK_SERVICE),
-    ("Aushilfe", TRACK_SERVICE),
-    ("Empfangsmitarbeiter", TRACK_SERVICE),
-    ("Hotelfachmann", TRACK_SERVICE),
+    ("Bartender", TRACK_SERVICE, ""),
+    ("Barkeeper", TRACK_SERVICE, ""),
+    ("Barista", TRACK_SERVICE, ""),
+    ("Kellner", TRACK_SERVICE, ""),
+    ("Servicekraft", TRACK_SERVICE, ""),
+    ("Koch", TRACK_SERVICE, ""),
+    ("Kellereifachverkaufer", TRACK_SERVICE, ""),
+    ("Verkaufsmitarbeiter", TRACK_SERVICE, ""),
+    ("Verkaeufer", TRACK_SERVICE, ""),
+    ("Verkaufshelfer", TRACK_SERVICE, ""),
+    ("Regalpflege", TRACK_SERVICE, ""),
+    ("Lagerhelfer", TRACK_SERVICE, ""),
+    ("Kassierer", TRACK_SERVICE, ""),
+    ("Filialmitarbeiter", TRACK_SERVICE, ""),
+    ("Aushilfe", TRACK_SERVICE, ""),
+    ("Empfangsmitarbeiter", TRACK_SERVICE, ""),
+    ("Hotelfachmann", TRACK_SERVICE, ""),
 ]
+
+POSITION_VOCABULARY_EN: List[Tuple[str, str, str]] = [
+    # technical / IT
+    ("IT Technician", TRACK_TECHNICAL, ""),
+    ("IT Support Specialist", TRACK_TECHNICAL, ""),
+    ("Helpdesk Agent", TRACK_TECHNICAL, ""),
+    ("1st Level Support", TRACK_TECHNICAL, ""),
+    ("2nd Level Support", TRACK_TECHNICAL, ""),
+    ("Desktop Support", TRACK_TECHNICAL, ""),
+    ("Field Service Technician", TRACK_TECHNICAL, ""),
+    ("Systems Administrator", TRACK_TECHNICAL, ""),
+    ("Network Administrator", TRACK_TECHNICAL, ""),
+    ("Software Developer", TRACK_TECHNICAL, ""),
+    ("QA Engineer", TRACK_TECHNICAL, ""),
+    ("DevOps Engineer", TRACK_TECHNICAL, ""),
+    # aviation (activates the career.aero portal)
+    ("Pilot", TRACK_TECHNICAL, "aviation"),
+    ("First Officer", TRACK_TECHNICAL, "aviation"),
+    ("Aircraft Maintenance Technician", TRACK_TECHNICAL, "aviation"),
+    ("Avionics Technician", TRACK_TECHNICAL, "aviation"),
+    ("Flight Dispatcher", TRACK_TECHNICAL, "aviation"),
+    ("Cabin Crew", TRACK_SERVICE, "aviation"),
+    ("Flight Attendant", TRACK_SERVICE, "aviation"),
+    ("Airport Ground Staff", TRACK_SERVICE, "aviation"),
+    # service / retail / hospitality
+    ("Bartender", TRACK_SERVICE, ""),
+    ("Barista", TRACK_SERVICE, ""),
+    ("Waiter", TRACK_SERVICE, ""),
+    ("Server", TRACK_SERVICE, ""),
+    ("Cook", TRACK_SERVICE, ""),
+    ("Kitchen Assistant", TRACK_SERVICE, ""),
+    ("Retail Assistant", TRACK_SERVICE, ""),
+    ("Sales Assistant", TRACK_SERVICE, ""),
+    ("Shop Assistant", TRACK_SERVICE, ""),
+    ("Stock Assistant", TRACK_SERVICE, ""),
+    ("Warehouse Worker", TRACK_SERVICE, ""),
+    ("Cashier", TRACK_SERVICE, ""),
+    ("Receptionist", TRACK_SERVICE, ""),
+    ("Hotel Staff", TRACK_SERVICE, ""),
+]
+
+
+def vocabulary_for(language: str) -> List[Tuple[str, str, str]]:
+    return POSITION_VOCABULARY_DE if language == "de" else POSITION_VOCABULARY_EN
+
+
+def industry_by_title(language: str) -> Dict[str, str]:
+    return {title: ind for title, _track, ind in vocabulary_for(language)}
 
 
 # ---------------------------------------------------------------------------
@@ -93,10 +153,10 @@ def _similarity(a: str, b: str) -> float:
     return ratio
 
 
-def _match_position(text: str) -> Optional[str]:
+def _match_position(text: str, vocab: List[Tuple[str, str, str]]) -> Optional[str]:
     """Best fuzzy match in the vocabulary, or None if nothing is close."""
     best, best_score = None, 0.0
-    for title, _track in POSITION_VOCABULARY:
+    for title, _track, _ind in vocab:
         score = _similarity(text, title)
         if score > best_score:
             best, best_score = title, score
@@ -105,50 +165,78 @@ def _match_position(text: str) -> Optional[str]:
     return None
 
 
-def _ask_positions(profile: UserProfile) -> None:
+def _track_of(vocab: List[Tuple[str, str, str]], title: str) -> str:
+    return next(tr for t, tr, _ind in vocab if t == title)
+
+
+def _ask_country(profile: UserProfile) -> Country:
+    print("\nWhich country are you searching for jobs in?")
+    for i, c in enumerate(COUNTRIES.values(), start=1):
+        print(f"  {i}. {c.label}")
+    print("  (type the name - typos are matched automatically)")
+    while True:
+        raw = _ask("Country")
+        found = match_country(raw)
+        if found is not None:
+            print(f"  -> {found.label}")
+            profile.country = found.key
+            return found
+        print("  Sorry, I did not catch that. Please pick one of the listed countries.")
+
+
+def _ask_positions(profile: UserProfile, lang: str) -> None:
+    vocab = vocabulary_for(lang)
     print("\nWhich positions are you looking for?")
-    print("Type job titles separated by commas, e.g.: IT-Techniker, Helpdesk, Kellner")
+    if lang == "de":
+        print("Type job titles separated by commas, e.g.: IT-Techniker, Helpdesk, Kellner")
+    else:
+        print("Type job titles separated by commas, e.g.: IT Technician, Helpdesk, Waiter")
     while True:
         raw = _ask("Positions")
         if not raw or not re.search(r"[\w\u00c4\u00d6\u00dc\u00e4\u00f6\u00fc\u00df]", raw):
             print("  Please enter at least one position (letters only).")
             continue
         entries = [p.strip() for p in raw.split(",") if p.strip()]
-        resolved: list[tuple[str, str]] = []
-        unknown: list[str] = []
+        resolved: List[Tuple[str, str, str]] = []
+        unknown: List[str] = []
         for entry in entries:
-            match = _match_position(entry)
+            match = _match_position(entry, vocab)
             if match is None:
                 unknown.append(entry)
             else:
-                track = next(tr for t, tr in POSITION_VOCABULARY if t == match)
-                resolved.append((match, track))
+                resolved.append((match, _track_of(vocab, match),
+                                 industry_by_title(lang).get(match, "")))
         if unknown:
             print(f"  Could not match: {', '.join(unknown)}")
             print("  Try again, or rephrase (typos are matched automatically).")
             continue
-        if resolved:
-            profile.positions = [t for t, _ in resolved]
-            from .umlaute import to_display
-            print("  Matched positions:")
-            for title, track in resolved:
-                print(f"    - {to_display(title)}  [{track}]")
-            confirm = _ask("Keep these? (j/n) [j]", default="j").lower()
-            if confirm in ("j", "ja", "y", "yes", ""):
-                return
+        print("  Matched positions:")
+        for title, track, ind in resolved:
+            tag = f"  [{track}" + (f", {ind}]" if ind else "]")
+            print(f"    - {title}{tag}")
+        confirm = _ask("Keep these? (j/n) [j]", default="j").lower()
+        if confirm in ("j", "ja", "y", "yes", ""):
+            profile.positions = [t for t, _tr, _ind in resolved]
+            active = []
+            for _t, _tr, ind in resolved:
+                if ind and ind not in active:
+                    active.append(ind)
+            profile.industries = active
+            if active:
+                labels = ", ".join(INDUSTRIES[i].label for i in active if i in INDUSTRIES)
+                print(f"  Industry portals will be searched: {labels}")
+            return
 
 
-def _is_zip(text: str) -> bool:
-    return bool(re.fullmatch(r"\d{5}", text.strip()))
-
-
-def _ask_location(profile: UserProfile) -> None:
+def _ask_location(profile: UserProfile, country_def: Country) -> None:
     print("\nWhere do you live / where should the jobs be?")
+    hint = country_def.postal_hint or "optional"
     while True:
-        plz = _ask("ZIP code (5 digits, or press Enter to skip)")
+        plz = _ask(f"ZIP / postal code ({hint}, or press Enter to skip)")
         city = _ask("City")
-        if plz and not _is_zip(plz):
-            print("  A German ZIP code has exactly 5 digits - or leave it empty.")
+        if plz and not is_valid_postal(country_def.key, plz):
+            print(f"  That does not look like a valid postal code "
+                  f"({country_def.label}: {hint}) - or leave it empty.")
             continue
         if not city:
             print("  Please enter a city name.")
@@ -168,7 +256,8 @@ def _ask_travel(profile: UserProfile) -> None:
         if raw in ("car", "auto", "pkw", "c"):
             method = "car"
             break
-        if raw in ("public", "public transit", "\u00f6pnv", "\u00f6ffentlich", "o", "transit", "train", "bahn"):
+        if raw in ("public", "public transit", "\u00f6pnv", "\u00f6ffentlich",
+                   "o", "transit", "train", "bahn", "bus"):
             method = "public"
             break
         print("  Please answer 'car' or 'public'.")
@@ -230,7 +319,10 @@ def run_setup(force: bool = False) -> UserProfile:
         profile = UserProfile.load()
         if profile.is_complete():
             print(f"Loaded existing profile: {profile.name} <{profile.email}>")
+            print(f"  country   : {profile.country}")
             print(f"  positions : {', '.join(profile.positions)}")
+            if profile.industries:
+                print(f"  industries: {', '.join(profile.industries)}")
             print(f"  location  : {profile.location_display()}")
             print(f"  commute   : {profile.commute_minutes} min "
                   f"({profile.preferred_transport})")
@@ -240,8 +332,9 @@ def run_setup(force: bool = False) -> UserProfile:
     print("=" * 60)
     print("employim first-run setup")
     print("=" * 60)
-    _ask_positions(profile)
-    _ask_location(profile)
+    country_def = _ask_country(profile)
+    _ask_positions(profile, country_def.language)
+    _ask_location(profile, country_def)
     _ask_travel(profile)
     _ask_identity(profile)
     _ask_cvs(profile)

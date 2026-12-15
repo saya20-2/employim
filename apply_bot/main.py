@@ -14,8 +14,10 @@ from .coverletter import generate_cover_letter
 from .docx_builder import build_docx
 from .llm import LLMClient, LLMError
 from .scraper import JobPosting, SeenStore, make_session
-from .scraper import arbeitsagentur, arbeitnow, linkedin, stepstone
+from .scraper import (arbeitsagentur, arbeitnow, career_aero, linkedin,
+                      stepstone)
 from .config import STATE_FILE
+from .markets import INDUSTRIES, country, language_for
 from .wizard import run_setup
 
 log = logging.getLogger("apply_bot")
@@ -27,16 +29,33 @@ BOARDS = {
     "arbeitsagentur": arbeitsagentur.fetch_jobs,
 }
 
+# Industry portals (e.g. aviation -> career.aero). These are ONLY fetched
+# when the user's requested positions actually belong to that industry -
+# the gating happens during setup and is stored in profile.industries.
+BOARDS_INDUSTRIES = {
+    "career_aero": career_aero.fetch_jobs,
+}
+
 
 def fallback_letter(job: JobPosting, track: str) -> str:
     """Simple template letter used when no LLM endpoint is configured."""
-    company = job.company.strip() or "Sie"
+    company = job.company.strip()
+    if language_for(get_profile().country) == "de":
+        return (
+            f"mit großem Interesse bewerbe ich mich auf die Stelle als "
+            f"{job.title} in {company or 'Sie'}.\n\n"
+            f"Details zu meinem bisherigen Werdegang und Qualifikationen "
+            f"findet Ihr im angehängten Lebenslauf.\n\n"
+            f"Über eine Einladung zum näheren Kennenlernen freue "
+            f"ich mich sehr."
+        )
     return (
-        f"mit großem Interesse bewerbe ich mich auf die Stelle als {job.title} "
-        f"in {company}.\n\n"
-        f"Details zu meinem bisherigen Werdegang und Qualifikationen findet "
-        f"Ihr im angehängten Lebenslauf.\n\n"
-        f"Über eine Einladung zum näheren Kennenlernen freue ich mich sehr."
+        f"I am applying with great interest for the position of {job.title} "
+        f"at {company or 'your company'}.\n\n"
+        f"Details about my background and qualifications can be found in "
+        f"the attached CV.\n\n"
+        f"I would be very happy to meet you and discuss how I can "
+        f"contribute to your team."
     )
 
 
@@ -65,6 +84,44 @@ def collect_jobs(settings: Settings, boards: list[str],
             for job in found:
                 job.track = profile["track"]  # tentative, classifier may override
                 jobs.append(job)
+
+    # Industry portals: fetched ONLY when the requested positions belong to
+    # that industry (gated during setup, stored in profile.industries).
+    user = get_profile()
+    industry_keys = [k for k in (user.industries or []) if k in INDUSTRIES]
+    if industry_keys:
+        from .wizard import vocabulary_for
+        tracks_by_title = {
+            title: track for title, track, _ind in
+            vocabulary_for(language_for(user.country))
+        }
+        all_keywords: list[str] = []
+        for prof in selected.values():
+            for kw in prof["keywords"]:
+                if kw not in all_keywords:
+                    all_keywords.append(kw)
+        for ind_key in industry_keys:
+            board = INDUSTRIES[ind_key].board
+            fetch = BOARDS_INDUSTRIES.get(board)
+            if fetch is None:
+                log.warning("no scraper registered for industry portal '%s'",
+                            board)
+                continue
+            log.info("scraping industry portal %s (%s) ...",
+                     board, INDUSTRIES[ind_key].label)
+            try:
+                found = fetch(session, settings.location, all_keywords,
+                              settings.max_jobs)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("industry portal %s failed: %s", board, exc)
+                found = []
+            if not found:
+                log.info("  no results from industry portal %s", board)
+            for job in found:
+                if not job.track:
+                    job.track = tracks_by_title.get(job.title, "")
+                jobs.append(job)
+
     # global dedupe by url
     seen_urls = set()
     unique = []
@@ -135,8 +192,12 @@ def main(argv=None) -> int:
     parser.add_argument("--location", default=None,
                         help="override city/ZIP from the profile for this run")
     parser.add_argument("--radius", type=int, default=None, help="radius in km")
-    parser.add_argument("--boards", default="linkedin,stepstone,arbeitnow,arbeitsagentur",
-                        help="comma-separated board list")
+    parser.add_argument("--boards", default=None,
+                        help="comma-separated generic board list. Default: "
+                             "the boards configured for your country in "
+                             "apply_bot/markets.py. Industry portals (e.g. "
+                             "career.aero for aviation) are added "
+                             "automatically when your positions need them.")
     parser.add_argument("--limit", type=int, default=None,
                         help="stop after N prepared applications")
     parser.add_argument("--include-seen", action="store_true",
@@ -174,7 +235,11 @@ def main(argv=None) -> int:
         settings.radius_km = args.radius
     settings.dry_run = args.dry_run
 
-    boards = [b.strip() for b in args.boards.split(",") if b.strip() in BOARDS]
+    if args.boards:
+        boards = [b.strip() for b in args.boards.split(",")
+                  if b.strip() in BOARDS]
+    else:
+        boards = [b for b in country(profile.country).boards if b in BOARDS]
     if not boards:
         print("no valid boards selected")
         return 1
