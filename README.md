@@ -5,7 +5,8 @@ drafts tailored cover letters (.docx) plus a ready-to-submit application folder
 for each hit.
 
 1. **scrapes** job openings from LinkedIn (guest API), the Bundesagentur fuer Arbeit,
-   Arbeitnow, StepStone (attempted but usually bot-protected - see limitations), and
+   Arbeitnow, StepStone (attempted but usually bot-protected - see limitations),
+   German apprenticeship postings (meine-ausbildung-in-deutschland.de), and
    industry portals that match your field (e.g. aviation -> career.aero),
 2. **filters & classifies** each posting with an LLM into one of the tracks defined
    during setup (`technical`, `service`, ...),
@@ -37,8 +38,18 @@ On first run a short interactive setup walks you through:
   tolerated), each matched title is assigned a track (`technical` or `service`);
   if your positions belong to a specific industry (e.g. aviation), the matching
   industry portal is activated (see below),
-- **your location** (city name or postal code - the format is validated per
-  country, e.g. 5-digit German ZIP, US ZIP+4, UK postcode),
+- **your expertise level** - a qualified role (regular job positions), an
+  Ausbildung (vocational training) or a Duales Studium (cooperative degree
+  programme). For Germany the training levels fetch ALL matching openings
+  within your commute radius regardless of profession (source:
+  meine-ausbildung-in-deutschland.de); the Ausbildung level can optionally
+  include or exclude Duales-Studium postings, and both training levels can
+  be narrowed by industry (service, IT, aviation, media, ...) and/or
+  concrete training occupations - all fuzzy-matched like the other inputs,
+- **your location** (postal code or city name - the format is validated per
+  country, e.g. 5-digit German ZIP, US ZIP+4, UK postcode; a valid postal
+  code already pins the location down, so the city is only asked when no
+  postal code is entered),
 - **your commute** - how many minutes rush hour takes you to work, by car or
   public transit, and which method you prefer (your search radius is derived
   from that),
@@ -98,6 +109,7 @@ Currently supported:
 | sales | Jobicy sales filter | Vertriebsmitarbeiter, Sales Manager, Account Executive ... |
 | engineering | Jobicy engineering filter | Ingenieur, Mechanical/Electrical/Civil Engineer ... |
 | education | Jobicy education filter | Lehrer, Teacher, Tutor, Professor ... |
+| media & creative | Jobicy media filter | Mediengestalter, Redakteur, Journalist, Video Editor ... |
 | government / public sector | ReliefWeb (UN, NGOs, public programmes) | Verwaltungsmitarbeiter, Public Administrator, Policy Analyst ... |
 
 Notes:

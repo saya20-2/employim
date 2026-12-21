@@ -10,6 +10,7 @@ them individually:
     accounting   -> fetch_accounting_jobs   (?industry=accounting-finance)
     engineering  -> fetch_engineering_jobs  (?industry=engineering)
     education    -> fetch_education_jobs    (?industry=education)
+    media        -> fetch_media_jobs        (?industry=media)
 
 Jobicy skews towards remote openings (mostly US/UK/EU-remote). Like the
 career.aero portal, location is therefore not hard-filtered - the industry
@@ -89,3 +90,4 @@ fetch_health_jobs = _make_fetch("healthcare", "jobicy_health")
 fetch_accounting_jobs = _make_fetch("accounting-finance", "jobicy_accounting")
 fetch_engineering_jobs = _make_fetch("engineering", "jobicy_engineering")
 fetch_education_jobs = _make_fetch("education", "jobicy_education")
+fetch_media_jobs = _make_fetch("media", "jobicy_media")

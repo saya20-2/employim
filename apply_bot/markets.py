@@ -187,6 +187,16 @@ INDUSTRIES: Dict[str, Industry] = {
         ),
         board="jobicy_education",
     ),
+    "media": Industry(
+        key="media",
+        label="Media & creative (Jobicy)",
+        keywords=(
+            "medien", "media", "journalist", "redaktion", "video",
+            "content", "creative", "brand", "press", "multimedia",
+            "mediengestalter", "publizistik",
+        ),
+        board="jobicy_media",
+    ),
     "government": Industry(
         key="government",
         label="Public sector & government (ReliefWeb)",

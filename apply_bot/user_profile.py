@@ -33,8 +33,15 @@ class UserProfile:
 
     # --- search ------------------------------------------------------------
     country: str = ""                                   # see apply_bot/markets.py
+    expertise_level: str = "qualified"                  # "qualified" | "ausbildung" | "duales_studium"
     positions: List[str] = field(default_factory=list)   # desired job titles, free text
     industries: List[str] = field(default_factory=list)  # e.g. ["aviation"] - gates industry portals
+    # Selected training industries: numeric IHK group ids ("8" = IT) plus
+    # extra-industry keys ("aviation", "media") that the IHK portal has no
+    # checkbox for (fetched as free-text keywords instead).
+    ausbildung_berufsgruppen: List[str] = field(default_factory=list)
+    ausbildung_positions: List[str] = field(default_factory=list)      # concrete training occupations (Ausbildung mode)
+    ausbildung_include_duales_studium: bool = False     # Ausbildung level: also accept Duales-Studium postings
     location: str = ""                                  # city name or postal code
     radius_km: int = 30
     commute_minutes: int = 45                          # rush-hour commute tolerance
@@ -46,15 +53,18 @@ class UserProfile:
     letter_template: str = ""                          # optional .docx for fonts/layout
 
     # --- travel --------------------------------------------------------------
-    # Approx. typical rush-hour speeds in km/h, used to turn the commute
-    # time into a rough search radius (public transit is assumed slower).
+    # Rush-hour door-to-door averages in km/h (traffic, lights and urban
+    # sections included) turned into a search radius. Job boards measure
+    # the radius as crow-flies distance, but roads are never straight, so
+    # the drivable budget is divided by a 1.3 road-detour factor.
     @property
     def commute_speed_kmh(self) -> float:
-        return 80.0 if self.preferred_transport == "car" else 45.0
+        return 40.0 if self.preferred_transport == "car" else 25.0
 
     @property
     def travel_radius_km(self) -> int:
-        return max(5, int(round(self.commute_minutes / 60.0 * self.commute_speed_kmh)))
+        drive_km = self.commute_minutes / 60.0 * self.commute_speed_kmh
+        return max(5, int(round(drive_km / 1.3)))
 
     def location_display(self) -> str:
         return f"{self.postal_code} {self.city}".strip()
@@ -79,8 +89,12 @@ class UserProfile:
 
     def is_complete(self) -> bool:
         return bool(
-            self.country and self.name and self.street and self.city
-            and self.email and self.positions and self.location
+            self.country and self.name and self.street
+            and (self.postal_code or self.city)
+            and self.email
+            and (self.positions
+                 or self.expertise_level in ("ausbildung", "duales_studium"))
+            and self.location
         )
 
     # ------------------------------------------------- config compatibility -
@@ -91,11 +105,11 @@ class UserProfile:
         return {
             "name": self.name,
             "street": self.street,
-            "city": to_ascii(f"{self.postal_code} {self.city}"),
-            "city_display": to_display(f"{self.postal_code} {self.city}"),
+            "city": to_ascii(f"{self.postal_code} {self.city}".strip()),
+            "city_display": to_display(f"{self.postal_code} {self.city}".strip()),
             "phone": self.phone,
             "email": self.email,
             "links": list(self.links),
-            "location_for_date": to_ascii(self.city),
-            "location_for_date_display": to_display(self.city),
+            "location_for_date": to_ascii(self.city or self.postal_code),
+            "location_for_date_display": to_display(self.city or self.postal_code),
         }

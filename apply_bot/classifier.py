@@ -34,6 +34,18 @@ def _lang() -> str:
     return language_for(get_profile().country)
 
 
+def _training_mode() -> str:
+    """The German training level of the profile: "ausbildung",
+    "duales_studium" or "" (qualified). The training data source is
+    Germany-only, so the German classifier prompts apply."""
+    from .config import get_profile
+    profile = get_profile()
+    if profile.country != "germany":
+        return ""
+    level = profile.expertise_level
+    return level if level in ("ausbildung", "duales_studium") else ""
+
+
 def _tech_titles() -> str:
     from .config import get_profile
     from .umlaute import to_display
@@ -67,6 +79,68 @@ Ablehnen (Rueckgabe "reject"), wenn:
 Antworte NUR mit JSON: {{"track": "technical" | "service" | "reject", "reason": "<kurze Begruendung>"}}"""
 
 
+def _classifier_system_de_ausbildung(include_ds: bool) -> str:
+    rejects = [
+        "- die Anzeige KEINE Ausbildung ist (z.B. eine Vollzeit- oder "
+        "Teilzeitstelle ohne Ausbildungsbezug, ein Praktikum ohne "
+        "Ausbildungsbezug oder eine Werkstudenten-Stelle), ODER",
+    ]
+    if not include_ds:
+        rejects.append(
+            "- es sich um ein Duales-Studium-Programm handelt (gesucht wird "
+            "nur eine klassische duale Ausbildung), ODER")
+    rejects.append(
+        "- die Ausbildung sachlich nicht zu einem der beiden Profile passt.")
+    reject_block = "\n".join(rejects)
+    return f"""Du bist ein Assistent, der Ausbildungsstellen fuer einen
+Bewerber einordnet.
+
+Der Bewerber sucht einen Ausbildungsplatz (duale Ausbildung) in Deutschland.
+
+1. "technical": technische, handwerkliche, informatische oder natur-
+   wissenschaftliche Ausbildungen (z.B. Fachinformatiker, Kfz-Mechatroniker,
+   Mechatroniker, Elektroniker, Pflegeberufe, Bauwesen).
+   Hierfuer wird der technische Lebenslauf verwendet.
+
+2. "service": kaufmaennische, service-, gastronomie-, hotel-/touristik-,
+   handels-, logistics- oder soziale Ausbildungen (z.B. Kellner, Koch,
+   Einzelhandelskaufmann, Hotelfachmann, Fachkraft im Gastgewerbe).
+   Hierfuer wird der Service-/Nicht-technische Lebenslauf verwendet.
+
+Ablehnen (Rueckgabe "reject"), wenn:
+{reject_block}
+
+Antworte NUR mit JSON: {{"track": "technical" | "service" | "reject", "reason": "<kurze Begruendung>"}}"""
+
+
+def _classifier_system_de_duales_studium() -> str:
+    return """Du bist ein Assistent, der Anzeigen fuer ein Duales Studium
+fuer einen Bewerber einordnet.
+
+Der Bewerber sucht ein Duales Studium (duales Studienprogramm) in
+Deutschland.
+
+1. "technical": duale Studienprogramme mit technischem Schwerpunkt (z.B.
+   Informatik, Maschinenbau, Elektro- und Informationstechnik,
+   Luft- und Fahrzeugtechnik).
+   Hierfuer wird der technische Lebenslauf verwendet.
+
+2. "service": duale Studienprogramme mit kaufmaennischem, sozialem,
+   kommunikations- oder medienbezogenem Schwerpunkt (z.B.
+   Business Administration, BWL, Sozialwesen, Kommunikation, Medien,
+   Journalistik).
+   Hierfuer wird der Service-/Nicht-technische Lebenslauf verwendet.
+
+Ablehnen (Rueckgabe "reject"), wenn:
+- die Anzeige KEIN Duales-Studium-Programm ist (z.B. eine klassische duale
+  Ausbildung ohne Studienabschluss, ein Vollzeit- oder Teilzeitstudium an
+  einer Hochschule ohne Betriebspartnerschaft, ein Praktikum oder eine
+  Werkstudenten-Stelle), ODER
+- das Studium sachlich nicht zu einem der beiden Profile passt.
+
+Antworte NUR mit JSON: {"track": "technical" | "service" | "reject", "reason": "<kurze Begruendung>"}"""
+
+
 def _classifier_system_en() -> str:
     tech_titles = _tech_titles()
     return f"""You are an assistant that classifies job postings for a job applicant.
@@ -94,6 +168,13 @@ Answer with JSON ONLY: {{"track": "technical" | "service" | "reject", "reason": 
 
 
 def _classifier_system() -> str:
+    from .config import get_profile
+    mode = _training_mode()
+    if mode == "duales_studium":
+        return _classifier_system_de_duales_studium()
+    if mode == "ausbildung":
+        return _classifier_system_de_ausbildung(
+            include_ds=get_profile().ausbildung_include_duales_studium)
     if _lang() == "en":
         return _classifier_system_en()
     return _classifier_system_de()

@@ -7,6 +7,14 @@ language) adapts to it. Position input is validated and fuzzy-matched
 against a vocabulary of common job titles, so typos like "IT Technikerr"
 or "Kellrene" still land on the closest known position. Positions that
 belong to an industry (e.g. aviation) activate that industry's job portal.
+
+After the country you pick an expertise level: a qualified role (the regular
+positions flow), an Ausbildung, or a Duales Studium - for Germany the two
+training levels fetch ALL matching openings within your commute radius
+(source: meine-ausbildung-in-deutschland.de), optionally narrowed by industry
+and by concrete training occupations (both fuzzy-matched). Ausbildung and
+Duales Studium are treated as separate programmes; the Ausbildung search can
+opt in to also include Duales-Studium postings.
 """
 from __future__ import annotations
 
@@ -14,7 +22,10 @@ import re
 from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Tuple
 
+from .ausbildung import (MATCH_THRESHOLD, SUGGESTION_FLOOR, all_industries,
+                          group_label, match_ausbildung_title, match_industry)
 from .markets import COUNTRIES, Country, INDUSTRIES, is_valid_postal, match_country
+from .umlaute import fold
 from .user_profile import TRACK_SERVICE, TRACK_TECHNICAL, UserProfile
 
 # ---------------------------------------------------------------------------
@@ -88,6 +99,12 @@ POSITION_VOCABULARY_DE: List[Tuple[str, str, str]] = [
     ("Ingenieur", TRACK_TECHNICAL, "engineering"),
     ("Elektroingenieur", TRACK_TECHNICAL, "engineering"),
     ("Mechatroniker", TRACK_TECHNICAL, "engineering"),
+    # media (activates the Jobicy media board)
+    ("Mediengestalter", TRACK_TECHNICAL, "media"),
+    ("Medientechniker", TRACK_TECHNICAL, "media"),
+    ("Redakteur", TRACK_SERVICE, "media"),
+    ("Journalist", TRACK_SERVICE, "media"),
+    ("Videoeditor", TRACK_SERVICE, "media"),
     # education (activates the Jobicy education board)
     ("Lehrer", TRACK_SERVICE, "education"),
     ("Grundschullehrer", TRACK_SERVICE, "education"),
@@ -157,6 +174,11 @@ POSITION_VOCABULARY_EN: List[Tuple[str, str, str]] = [
     ("Mechanical Engineer", TRACK_TECHNICAL, "engineering"),
     ("Electrical Engineer", TRACK_TECHNICAL, "engineering"),
     ("Civil Engineer", TRACK_TECHNICAL, "engineering"),
+    # media (activates the Jobicy media board)
+    ("Media Specialist", TRACK_SERVICE, "media"),
+    ("Journalist", TRACK_SERVICE, "media"),
+    ("Video Editor", TRACK_SERVICE, "media"),
+    ("Content Creator", TRACK_SERVICE, "media"),
     # education (activates the Jobicy education board)
     ("Teacher", TRACK_SERVICE, "education"),
     ("Professor", TRACK_SERVICE, "education"),
@@ -193,7 +215,7 @@ def _ask(prompt: str, *, allow_empty: bool = False, default: str = "") -> str:
 
 def _ask_int(prompt: str, *, lo: int, hi: int, default: int) -> int:
     while True:
-        raw = _ask(f"{prompt} ({lo}-{hi}) [={default}]", default=str(default))
+        raw = _ask(f"{prompt} ({lo}-{hi})", default=str(default))
         if re.fullmatch(r"\d+", raw):
             value = int(raw)
             if lo <= value <= hi:
@@ -229,19 +251,191 @@ def _track_of(vocab: List[Tuple[str, str, str]], title: str) -> str:
     return next(tr for t, tr, _ind in vocab if t == title)
 
 
+def _match_industry(text: str) -> Optional[Tuple[str, str]]:
+    """(key, label) of the industry portal closest to a free-text position,
+    or None if nothing is close. Used as a fallback when the position is not
+    in the vocabulary, so entries like "Medienmanager" still activate the
+    matching industry portal."""
+    best, best_score = None, 0.0
+    for key, industry in INDUSTRIES.items():
+        for cand in (key, industry.label, *industry.keywords):
+            score = _similarity(text, cand)
+            if score > best_score:
+                best, best_score = (key, industry.label), score
+    if best_score >= 0.85:
+        return best
+    return None
+
+
 def _ask_country(profile: UserProfile) -> Country:
     print("\nWhich country are you searching for jobs in?")
     for i, c in enumerate(COUNTRIES.values(), start=1):
         print(f"  {i}. {c.label}")
-    print("  (type the name - typos are matched automatically)")
+    print("  (type a number, or the name - typos are matched automatically)")
     while True:
         raw = _ask("Country")
+        if raw.isdigit() and 1 <= int(raw) <= len(COUNTRIES):
+            found = list(COUNTRIES.values())[int(raw) - 1]
+            print(f"  -> {found.label}")
+            profile.country = found.key
+            return found
         found = match_country(raw)
         if found is not None:
             print(f"  -> {found.label}")
             profile.country = found.key
             return found
         print("  Sorry, I did not catch that. Please pick one of the listed countries.")
+
+
+# ---------------------------------------------------------------------------
+# Expertise level: regular qualified jobs, dual vocational training
+# (Ausbildung) or a Duales Studium. The training levels are currently only
+# supported for Germany (source: meine-ausbildung-in-deutschland.de).
+# ---------------------------------------------------------------------------
+EXPERTISE_LEVELS: List[Tuple[str, str, Tuple[str, ...]]] = [
+    ("qualified", "Qualified hire (regular job positions)",
+     ("qualified", "qualifiziert", "fachkraft", "role", "job", "position",
+      "beruf")),
+    ("ausbildung", "Ausbildung (dual vocational training)",
+     ("ausbildung", "ausbildungplatz", "ausbildungsstelle", "ausbildung",
+      "lehre", "duale ausbildung", "azubi", "apprenticeship",
+      "vocational training")),
+    ("duales_studium", "Duales Studium (dual study programme)",
+     ("duales studium", "dual study", "dual studies", "studium",
+      "studienplatz", "duales studienprogramm")),
+]
+
+
+def _ask_expertise(profile: UserProfile, country_def: Country) -> str:
+    """Ask whether the user wants a qualified role or an Ausbildung.
+
+    Only Germany currently has an Ausbildung data source; Austria and
+    Switzerland get a note and fall back to the regular positions flow. The
+    Duales-Studium level is treated as a separate programme, not part of the
+    Ausbildung level.
+    """
+    if country_def.key != "germany":
+        if country_def.key in ("austria", "switzerland"):
+            print("\nNote: Ausbildung search is currently Germany-only "
+                  "(source: meine-ausbildung-in-deutschland.de).")
+        profile.expertise_level = "qualified"
+        return "qualified"
+    print("\nWhat kind of opportunity are you looking for?")
+    for i, (_key, label, _aliases) in enumerate(EXPERTISE_LEVELS, start=1):
+        print(f"  {i}. {label}")
+    print("  (type a number, or the name - typos are matched automatically)")
+    while True:
+        raw = _ask("Expertise level")
+        if raw.isdigit() and 1 <= int(raw) <= len(EXPERTISE_LEVELS):
+            key = EXPERTISE_LEVELS[int(raw) - 1][0]
+            profile.expertise_level = key
+            print(f"  -> {key}")
+            return key
+        folded = fold(raw)
+        for key, _label, aliases in EXPERTISE_LEVELS:
+            candidates = (fold(key), *(fold(alias) for alias in aliases))
+            if folded in candidates:
+                profile.expertise_level = key
+                print(f"  -> {key}")
+                return key
+        best_key, best_score = "", 0.0
+        for key, _label, aliases in EXPERTISE_LEVELS:
+            score = max([_similarity(raw, key),
+                         *(_similarity(raw, alias) for alias in aliases)])
+            if score > best_score:
+                best_key, best_score = key, score
+        if best_score >= MATCH_THRESHOLD:
+            profile.expertise_level = best_key
+            print(f"  -> {best_key}")
+            return best_key
+        print("  Please answer 1, 2 or 3.")
+
+
+def _ask_fuzzy_list(question: str, prompt: str, *, matcher, name_of) -> List:
+    """Ask for a comma-separated list and fuzzy-match every entry.
+
+    matcher(text) -> (best, score); entries scoring below SUGGESTION_FLOOR
+    are rejected, entries in [SUGGESTION_FLOOR, MATCH_THRESHOLD) are offered
+    as "did you mean ...?" suggestions. Empty input (or "alle"/"all"/...)
+    returns an empty list, meaning "no filter".
+    """
+    print(f"\n{question}")
+    while True:
+        raw = _ask(prompt, allow_empty=True)
+        if not raw.strip() or fold(raw).strip() in ("alle", "all", "none",
+                                                     "keine"):
+            return []
+        entries = [e.strip() for e in raw.split(",") if e.strip()]
+        accepted: List = []
+        unknown: List[str] = []
+        for entry in entries:
+            best, score = matcher(entry)
+            if best is None or score < SUGGESTION_FLOOR:
+                unknown.append(entry)
+            elif score >= MATCH_THRESHOLD:
+                if best not in accepted:
+                    accepted.append(best)
+            else:
+                answer = _ask(
+                    f"Closest match for '{entry}': {name_of(best)} - "
+                    f"use that? (j/n)").lower()
+                if answer in ("j", "ja", "y", "yes"):
+                    if best not in accepted:
+                        accepted.append(best)
+                else:
+                    unknown.append(entry)
+        if unknown:
+            print(f"  Could not match: {', '.join(unknown)}")
+            print("  Try again, or rephrase (typos are matched automatically).")
+            continue
+        print("  Matched:")
+        for item in accepted:
+            print(f"    - {name_of(item)}")
+        confirm = _ask("Keep these? (j/n)", default="j").lower()
+        if confirm in ("j", "ja", "y", "yes", ""):
+            return accepted
+
+
+def _ask_ausbildung(profile: UserProfile, level: str = "ausbildung") -> None:
+    """Optional industry (+ occupation) filters for the training search.
+
+    level is "ausbildung" or "duales_studium". Duales-Studium programmes are
+    a separate thing from an Ausbildung: the duales_studium level keeps only
+    dual-study postings, while the ausbildung level can opt in to also
+    include them. Training occupations are only asked for the ausbildung
+    level - the vocabulary holds apprenticeship titles, which would wrongly
+    intersect with dual-study postings.
+    """
+    label = ("Duales Studium" if level == "duales_studium" else "Ausbildung")
+    print(f"\n{label} search (source: meine-ausbildung-in-deutschland.de).")
+    print("You can narrow the search by industry and/or concrete training")
+    print("occupation - leave empty to fetch ALL matching postings within")
+    print("your commute radius.")
+    print("\nAvailable industries:")
+    for industry in all_industries():
+        print(f"  - {industry.label}")
+    groups = _ask_fuzzy_list(
+        "Which industries? (comma-separated, e.g.: IT, finance, gastronomy)",
+        "Industries", matcher=match_industry, name_of=lambda g: g.label)
+    profile.ausbildung_berufsgruppen = [g.id for g in groups]
+    print("  -> Industries: "
+          + (", ".join(g.label for g in groups) if groups else "all"))
+    if level == "ausbildung":
+        entries = _ask_fuzzy_list(
+            "Which training occupations? (comma-separated, e.g.: "
+            "Fachinformatiker, Kellner)",
+            "Occupations", matcher=match_ausbildung_title,
+            name_of=lambda e: e.title)
+        profile.ausbildung_positions = [e.title for e in entries]
+        print("  -> Occupations: "
+              + (", ".join(e.title for e in entries) if entries else "all"))
+        answer = _ask("Also include Duales-Studium programmes? (j/n)",
+                      default="n").lower()
+        profile.ausbildung_include_duales_studium = \
+            answer in ("j", "ja", "y", "yes")
+        print("  -> Duales Studium: "
+              + ("included" if profile.ausbildung_include_duales_studium
+                 else "excluded"))
 
 
 def _ask_positions(profile: UserProfile, lang: str) -> None:
@@ -261,20 +455,26 @@ def _ask_positions(profile: UserProfile, lang: str) -> None:
         unknown: List[str] = []
         for entry in entries:
             match = _match_position(entry, vocab)
-            if match is None:
-                unknown.append(entry)
-            else:
+            if match is not None:
                 resolved.append((match, _track_of(vocab, match),
                                  industry_by_title(lang).get(match, "")))
+                continue
+            industry_match = _match_industry(entry)
+            if industry_match is not None:
+                # Not in the vocabulary, but clearly belongs to an industry:
+                # keep the free text as the search keyword.
+                resolved.append((entry, "", industry_match[0]))
+            else:
+                unknown.append(entry)
         if unknown:
             print(f"  Could not match: {', '.join(unknown)}")
             print("  Try again, or rephrase (typos are matched automatically).")
             continue
         print("  Matched positions:")
         for title, track, ind in resolved:
-            tag = f"  [{track}" + (f", {ind}]" if ind else "]")
+            tag = f"  [{track or 'free text'}" + (f", {ind}]" if ind else "]")
             print(f"    - {title}{tag}")
-        confirm = _ask("Keep these? (j/n) [j]", default="j").lower()
+        confirm = _ask("Keep these? (j/n)", default="j").lower()
         if confirm in ("j", "ja", "y", "yes", ""):
             profile.positions = [t for t, _tr, _ind in resolved]
             active = []
@@ -293,14 +493,19 @@ def _ask_location(profile: UserProfile, country_def: Country) -> None:
     hint = country_def.postal_hint or "optional"
     while True:
         plz = _ask(f"ZIP / postal code ({hint}, or press Enter to skip)")
-        city = _ask("City")
         if plz and not is_valid_postal(country_def.key, plz):
             print(f"  That does not look like a valid postal code "
                   f"({country_def.label}: {hint}) - or leave it empty.")
             continue
-        if not city:
-            print("  Please enter a city name.")
-            continue
+        city = ""
+        if not plz:
+            # A valid postal code already pins the location down, so the
+            # city question would only be redundant - it is asked for just
+            # when there is no postal code.
+            city = _ask("City")
+            if not city:
+                print("  Please enter a city name.")
+                continue
         profile.postal_code = plz
         profile.city = city
         profile.location = profile.location_display()
@@ -312,7 +517,7 @@ def _ask_travel(profile: UserProfile) -> None:
     print("\nHow far are you willing to commute (typical rush hour)?")
     method = ""
     while True:
-        raw = _ask("Preferred way to get there (car / public) [car]", default="car").lower()
+        raw = _ask("Preferred way to get there (car / public)", default="car").lower()
         if raw in ("car", "auto", "pkw", "c"):
             method = "car"
             break
@@ -380,20 +585,39 @@ def run_setup(force: bool = False) -> UserProfile:
         if profile.is_complete():
             print(f"Loaded existing profile: {profile.name} <{profile.email}>")
             print(f"  country   : {profile.country}")
-            print(f"  positions : {', '.join(profile.positions)}")
-            if profile.industries:
-                print(f"  industries: {', '.join(profile.industries)}")
+            print(f"  level     : {profile.expertise_level}")
+            if profile.expertise_level in ("ausbildung", "duales_studium"):
+                print("  industries: "
+                      + (", ".join(group_label(g)
+                                   for g in profile.ausbildung_berufsgruppen)
+                         or "all"))
+                if profile.ausbildung_positions:
+                    print("  occupations: "
+                          + ", ".join(profile.ausbildung_positions))
+                if profile.expertise_level == "ausbildung":
+                    print("  duales studium: "
+                          + ("included"
+                             if profile.ausbildung_include_duales_studium
+                             else "excluded"))
+            else:
+                print(f"  positions : {', '.join(profile.positions)}")
+                if profile.industries:
+                    print(f"  industries: {', '.join(profile.industries)}")
             print(f"  location  : {profile.location_display()}")
             print(f"  commute   : {profile.commute_minutes} min "
                   f"({profile.preferred_transport})")
-            reconfig = _ask("Change anything? (j/n) [n]", default="n").lower()
+            reconfig = _ask("Change anything? (j/n)", default="n").lower()
             if reconfig not in ("j", "ja", "y", "yes", ""):
                 return profile
     print("=" * 60)
     print("employim first-run setup")
     print("=" * 60)
     country_def = _ask_country(profile)
-    _ask_positions(profile, country_def.language)
+    level = _ask_expertise(profile, country_def)
+    if level in ("ausbildung", "duales_studium"):
+        _ask_ausbildung(profile, level)
+    else:
+        _ask_positions(profile, country_def.language)
     _ask_location(profile, country_def)
     _ask_travel(profile)
     _ask_identity(profile)

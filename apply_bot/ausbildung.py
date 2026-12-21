@@ -1,0 +1,293 @@
+"""Ausbildung (dual vocational training) domain data and fuzzy matchers.
+
+Source of postings: https://meine-ausbildung-in-deutschland.de (backed by the
+IHK-Azubi-Stellenmarkt). The setup offers an "Ausbildung" expertise level for
+Germany: selecting it fetches apprenticeship openings within the user's
+commute radius, optionally narrowed by industry (Berufsgruppe) and/or by
+concrete training occupations.
+
+This module holds neutral data only (groups, occupations, matchers). The
+wizard and the scraper import it, but it imports neither of them, which keeps
+the import graph acyclic.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+from typing import Optional, Sequence, Tuple
+
+from .user_profile import TRACK_SERVICE, TRACK_TECHNICAL
+
+# Input scoring below this is rejected; input in [SUGGESTION_FLOOR,
+# MATCH_THRESHOLD) is offered as a "did you mean ...?" suggestion.
+MATCH_THRESHOLD = 0.60
+SUGGESTION_FLOOR = 0.35
+
+
+@dataclass(frozen=True)
+class Berufsgruppe:
+    """One occupational group (berufsgruppe[]) of the IHK-Azubi-Stellenmarkt."""
+    id: str
+    label: str
+    aliases: Tuple[str, ...]
+    track: str  # default CV track for jobs from this group
+
+
+@dataclass(frozen=True)
+class Ausbildungsberuf:
+    """A concrete dual-training occupation used as a search keyword."""
+    title: str
+    track: str
+    aliases: Tuple[str, ...] = ()
+
+
+# ---------------------------------------------------------------------------
+# Occupational groups as offered by the backend (the checkbox list; id 0 =
+# "Alle" is deliberately NOT registered as a selectable option - no filter is
+# represented by an empty selection).
+# ---------------------------------------------------------------------------
+BERUFSGRUPPEN: Tuple[Berufsgruppe, ...] = (
+    Berufsgruppe("23", "Arztberufe",
+                 ("arzt", "aerztin", "mediziner", "medicine"), TRACK_TECHNICAL),
+    Berufsgruppe("6", "Bauwesen, Handwerk, Umwelt",
+                 ("bauwesen", "handwerk", "umwelt", "bau", "construction"),
+                 TRACK_TECHNICAL),
+    Berufsgruppe("13", "Consulting, Beratung",
+                 ("consulting", "beratung"), TRACK_TECHNICAL),
+    Berufsgruppe("11", "Einkauf, Materialwirtschaft",
+                 ("einkauf", "materialwirtschaft", "procurement", "buying"),
+                 TRACK_SERVICE),
+    Berufsgruppe("1", "Finanz- u. Rechnungswesen, Controlling, Versicherung",
+                 ("finanz", "rechnungswesen", "controlling", "versicherung",
+                  "finance", "accounting", "bank"), TRACK_TECHNICAL),
+    Berufsgruppe("16", "Forschung/Entwicklung, High-tech/nat.-wiss. Berufe",
+                 ("forschung", "entwicklung", "high tech", "hochtech",
+                  "naturwissenschaft", "rnd", "research"), TRACK_TECHNICAL),
+    Berufsgruppe("2", "Gesundheit, Medizin, Soziales",
+                 ("gesundheit", "medizin", "soziales", "health"),
+                 TRACK_TECHNICAL),
+    Berufsgruppe("3", "Hotel-/Gastgewerbe, Tourismus, Empfang",
+                 ("hotel", "gastgewerbe", "tourismus", "empfang",
+                  "gastronomie", "hospitality"), TRACK_SERVICE),
+    Berufsgruppe("8", "IT/Telekommunikation",
+                 ("it", "informatik", "telekommunikation", "ict", "software"),
+                 TRACK_TECHNICAL),
+    Berufsgruppe("12", "Marketing, PR, Werbung, Design/Multimedia",
+                 ("marketing", "pr", "werbung", "design", "multimedia",
+                  "public relations"), TRACK_TECHNICAL),
+    Berufsgruppe("10", "Organisation/Projektmanagement",
+                 ("organisation", "projektmanagement", "organization"),
+                 TRACK_TECHNICAL),
+    Berufsgruppe("14", "Personalwesen",
+                 ("personalwesen", "personal", "hr", "human resources"),
+                 TRACK_TECHNICAL),
+    Berufsgruppe("27", "Pflege-/Arzthelferberufe",
+                 ("pflege", "arzthelfer", "pflegehelfer", "care"),
+                 TRACK_TECHNICAL),
+    Berufsgruppe("15", "Rechts- und Steuerwesen",
+                 ("recht", "steuer", "rechtswesen", "law", "tax"),
+                 TRACK_TECHNICAL),
+    Berufsgruppe("7", "Sekretariat/Office Management/Verwaltung",
+                 ("sekretariat", "office management", "verwaltung",
+                  "administration", "secretary"), TRACK_SERVICE),
+    Berufsgruppe("9", "Technische Berufe (Ingenieure, Konstrukteure, Architekten)",
+                 ("technische berufe", "ingenieur", "konstruktion",
+                  "architekt", "engineering"), TRACK_TECHNICAL),
+    Berufsgruppe("5", "Transport, Verkehr, Logistik, Lager",
+                 ("transport", "verkehr", "logistik", "lager", "logistics"),
+                 TRACK_SERVICE),
+    Berufsgruppe("18", "Unternehmensfuehrung/Management",
+                 ("unternehmensfuehrung", "management"), TRACK_TECHNICAL),
+    Berufsgruppe("4", "Vertrieb, Verkauf",
+                 ("vertrieb", "verkauf", "sales", "retail"), TRACK_SERVICE),
+    Berufsgruppe("17", "Wissenschaft, Aus-/Weiterbildung",
+                 ("wissenschaft", "aus und weiterbildung", "science"),
+                 TRACK_SERVICE),
+)
+
+
+# ---------------------------------------------------------------------------
+# Extra industries the IHK portal has no Berufsgruppe checkbox for. They are
+# fetched as free-text keywords instead of a numeric group filter.
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ExtraIndustry:
+    """A training industry not covered by an IHK Berufsgruppe checkbox."""
+    id: str
+    label: str
+    aliases: Tuple[str, ...]
+    keyword: str
+    track: str  # default CV track for jobs from this industry
+
+
+EXTRA_INDUSTRIES: Tuple[ExtraIndustry, ...] = (
+    ExtraIndustry("aviation", "Luft- und Flugverkehr / Aviation",
+                  ("aviation", "luftfahrt", "flug", "flughafen", "airport",
+                   "aircraft", "avionics", "cabin crew", "airline"),
+                  "luftfahrt", TRACK_TECHNICAL),
+    ExtraIndustry("media", "Medien / Journalismus",
+                  ("medien", "media", "journalismus", "medientechnik",
+                   "medientechnologie", "redaktion", "presse", "news",
+                   "mediengestaltung", "medieninformatik",
+                   "medienmanagement"),
+                  "medien", TRACK_TECHNICAL),
+)
+
+
+# ---------------------------------------------------------------------------
+# Concrete training occupations (search keywords). The track decides which CV
+# the bot attaches; it is only a tentative hint - the LLM classifier may
+# override it per posting.
+# ---------------------------------------------------------------------------
+AUSBILDUNG_VOCABULARY: Tuple[Ausbildungsberuf, ...] = (
+    # technical / IT / engineering / health
+    Ausbildungsberuf("Fachinformatiker", TRACK_TECHNICAL,
+                     ("it", "informatik", "informatiker", "software",
+                      "softwareentwicklung")),
+    Ausbildungsberuf("IT-Systemelektroniker", TRACK_TECHNICAL,
+                     ("it systemelektronik", "systemelektroniker",
+                      "it techniker")),
+    Ausbildungsberuf("Informationselektroniker", TRACK_TECHNICAL,
+                     ("informationselektronik",)),
+    Ausbildungsberuf("Kfz-Mechatroniker", TRACK_TECHNICAL,
+                     ("kfz", "kfz mechatronik", "automotive",
+                      "kraftfahrzeug")),
+    Ausbildungsberuf("Mechatroniker", TRACK_TECHNICAL, ("mechatronik",)),
+    Ausbildungsberuf("Elektroniker", TRACK_TECHNICAL,
+                     ("elektro", "elektrotechnik")),
+    Ausbildungsberuf("Industriemechaniker", TRACK_TECHNICAL,
+                     ("industriemechanik",)),
+    Ausbildungsberuf("Zerspanungsmechaniker", TRACK_TECHNICAL,
+                     ("zerspanung",)),
+    Ausbildungsberuf("Tischler", TRACK_TECHNICAL,
+                     ("tischlerei", "carpenter")),
+    Ausbildungsberuf("Fluggeraetemechaniker", TRACK_TECHNICAL,
+                     ("fluggeraetemechatroniker", "aviation", "aircraft",
+                      "flugmechaniker")),
+    Ausbildungsberuf("Mediengestalter", TRACK_TECHNICAL,
+                     ("medien", "mediengestaltung", "media designer")),
+    Ausbildungsberuf("Bankkaufmann", TRACK_TECHNICAL, ("bank", "banking")),
+    Ausbildungsberuf("Steuerfachangestellter", TRACK_TECHNICAL,
+                     ("steuer", "steuerfach", "tax")),
+    Ausbildungsberuf("Rechtsanwaltsfachangestellter", TRACK_TECHNICAL,
+                     ("rechtsanwalt", "legal")),
+    Ausbildungsberuf("Pflegefachmann", TRACK_TECHNICAL,
+                     ("pflege", "nursing", "pflegefachkraft")),
+    Ausbildungsberuf("Gesundheits- und Krankenpfleger", TRACK_TECHNICAL,
+                     ("krankenpfleger", "krankenpflege", "nurse")),
+    Ausbildungsberuf("Altenpfleger", TRACK_TECHNICAL, ("altenpflege",)),
+    Ausbildungsberuf("Pharmazeutisch-technischer Assistent", TRACK_TECHNICAL,
+                     ("pta", "pharmazie")),
+    Ausbildungsberuf("Zahnmedizinischer Fachangestellter", TRACK_TECHNICAL,
+                     ("zmf", "zahnmedizin", "dental")),
+    Ausbildungsberuf("Notfallsanitaeter", TRACK_TECHNICAL,
+                     ("rettungsdienst", "rettungssanitaeter", "paramedic")),
+    Ausbildungsberuf("Medizinische Fachangestellte", TRACK_TECHNICAL,
+                     ("mfa", "arztpraxis", "medical assistant")),
+    # service / retail / gastronomy / logistics / administration
+    Ausbildungsberuf("Kellner", TRACK_SERVICE,
+                     ("waiter", "kellnerin", "servicekraft")),
+    Ausbildungsberuf("Fachkraft im Gastgewerbe", TRACK_SERVICE,
+                     ("gastgewerbe", "gastronomie", "gastro")),
+    Ausbildungsberuf("Restaurantfachmann", TRACK_SERVICE,
+                     ("restaurant", "restaurantfachkraft")),
+    Ausbildungsberuf("Hotelfachmann", TRACK_SERVICE,
+                     ("hotel", "hotellerie")),
+    Ausbildungsberuf("Systemgastronom", TRACK_SERVICE,
+                     ("systemgastronomie",)),
+    Ausbildungsberuf("Koch", TRACK_SERVICE, ("cook", "cuisine")),
+    Ausbildungsberuf("Baecker", TRACK_SERVICE,
+                     ("baeckerei", "baking", "baker")),
+    Ausbildungsberuf("Konditor", TRACK_SERVICE, ("konditorei", "pastry")),
+    Ausbildungsberuf("Einzelhandelskaufmann", TRACK_SERVICE,
+                     ("einzelhandel", "retail", "handel")),
+    Ausbildungsberuf("Gross- und Aussenhandelskaufmann", TRACK_SERVICE,
+                     ("grosshandel", "wholesale", "aussenhandel")),
+    Ausbildungsberuf("Fachlagerist", TRACK_SERVICE,
+                     ("lager", "lagerwirtschaft", "warehouse")),
+    Ausbildungsberuf("Berufskraftfahrer", TRACK_SERVICE,
+                     ("lkw", "fahrer", "truck driver")),
+    Ausbildungsberuf("Kaufmann fuer Spedition und Logistikdienstleistung",
+                     TRACK_SERVICE,
+                     ("spedition", "logistik", "freight forwarding")),
+    Ausbildungsberuf("Kaufmann fuer Bueromanagement", TRACK_SERVICE,
+                     ("bueromanagement", "office management", "buero",
+                      "office")),
+    Ausbildungsberuf("Erzieher", TRACK_SERVICE,
+                     ("erziehung", "kita", "educator")),
+)
+
+
+def _similarity(a: str, b: str) -> float:
+    """Same fuzzy scoring as the wizard: umlaut folding + containment bonus."""
+    from .umlaute import fold
+    fa, fb = fold(a), fold(b)
+    if fa == fb:
+        return 1.0
+    ratio = SequenceMatcher(None, fa, fb).ratio()
+    if fa and fa in fb:
+        ratio = max(ratio, 0.90)
+    return ratio
+
+
+def match_ausbildung_title(text: str) -> Tuple[Optional[Ausbildungsberuf], float]:
+    """Best fuzzy match among training occupations, with score."""
+    best, best_score = None, 0.0
+    for entry in AUSBILDUNG_VOCABULARY:
+        for cand in (entry.title, *entry.aliases):
+            score = _similarity(text, cand)
+            if score > best_score:
+                best, best_score = entry, score
+    return best, best_score
+
+
+def group_by_id(group_id: str) -> Optional[Berufsgruppe]:
+    return next((g for g in BERUFSGRUPPEN if g.id == group_id), None)
+
+
+def extra_by_id(group_id: str) -> Optional[ExtraIndustry]:
+    return next((g for g in EXTRA_INDUSTRIES if g.id == group_id), None)
+
+
+def all_industries():
+    """Selectable training industries: IHK groups first, then extra industries."""
+    return tuple(BERUFSGRUPPEN) + tuple(EXTRA_INDUSTRIES)
+
+
+def group_label(group_id: str) -> str:
+    group = group_by_id(group_id)
+    if group is not None:
+        return group.label
+    extra = extra_by_id(group_id)
+    return extra.label if extra else group_id
+
+
+def match_industry(text: str):
+    """Best fuzzy match among all training industries (IHK groups + extras)."""
+    best, best_score = None, 0.0
+    for group in all_industries():
+        for cand in (group.label, *group.aliases):
+            score = _similarity(text, cand)
+            if score > best_score:
+                best, best_score = group, score
+    return best, best_score
+
+
+def is_duales_studium(title: str) -> bool:
+    """True when a posting title refers to a Duales-Studium programme."""
+    from .umlaute import fold
+    folded = fold(title)
+    return "studium" in folded or "studien" in folded
+
+
+def resolve_ausbildung_track(title: str,
+                             group_ids: Sequence[str] = ()) -> str:
+    """Tentative track for a fetched Ausbildung posting (LLM may override)."""
+    best, score = match_ausbildung_title(title)
+    if best is not None and score >= MATCH_THRESHOLD:
+        return best.track
+    ids = set(group_ids or ())
+    hints = {g.track for g in all_industries() if g.id in ids}
+    if len(hints) == 1:
+        return hints.pop()
+    return TRACK_SERVICE

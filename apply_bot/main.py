@@ -15,7 +15,8 @@ from .docx_builder import build_docx
 from .llm import LLMClient, LLMError
 from .scraper import JobPosting, SeenStore, make_session
 from .scraper import (arbeitsagentur, arbeitnow, career_aero, jobicy,
-                      linkedin, reliefweb, remoteok, stepstone)
+                      linkedin, meine_ausbildung, reliefweb, remoteok,
+                      stepstone)
 from .config import STATE_FILE
 from .markets import INDUSTRIES, country, language_for
 from .wizard import run_setup
@@ -40,6 +41,7 @@ BOARDS_INDUSTRIES = {
     "jobicy_sales": jobicy.fetch_sales_jobs,
     "jobicy_engineering": jobicy.fetch_engineering_jobs,
     "jobicy_education": jobicy.fetch_education_jobs,
+    "jobicy_media": jobicy.fetch_media_jobs,
     "reliefweb": reliefweb.fetch_jobs,
 }
 
@@ -70,64 +72,120 @@ def collect_jobs(settings: Settings, boards: list[str],
                  profiles: list[str] | None = None) -> list[JobPosting]:
     session = make_session()
     jobs: list[JobPosting] = []
-    all_profiles = refresh_search_profiles()
-    selected = {name: prof for name, prof in all_profiles.items()
-                if profiles is None or name in profiles}
-    if not selected:
-        log.warning("no search profiles configured - nothing to search for")
-        return jobs
-    for profile_name, profile in selected.items():
-        for board in boards:
-            fetch = BOARDS[board]
-            log.info("scraping %s for profile '%s' ...", board, profile_name)
-            try:
-                found = fetch(session, settings.location,
-                              profile["keywords"], settings.max_jobs)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("board %s failed: %s", board, exc)
-                found = []
-            if not found:
-                log.info("  no results from %s (possibly bot-protected)", board)
-            for job in found:
-                job.track = profile["track"]  # tentative, classifier may override
-                jobs.append(job)
-
-    # Industry portals: fetched ONLY when the requested positions belong to
-    # that industry (gated during setup, stored in profile.industries).
     user = get_profile()
-    industry_keys = [k for k in (user.industries or []) if k in INDUSTRIES]
-    if industry_keys:
-        from .wizard import vocabulary_for
-        tracks_by_title = {
-            title: track for title, track, _ind in
-            vocabulary_for(language_for(user.country))
-        }
-        all_keywords: list[str] = []
-        for prof in selected.values():
-            for kw in prof["keywords"]:
-                if kw not in all_keywords:
-                    all_keywords.append(kw)
-        for ind_key in industry_keys:
-            board = INDUSTRIES[ind_key].board
-            fetch = BOARDS_INDUSTRIES.get(board)
-            if fetch is None:
-                log.warning("no scraper registered for industry portal '%s'",
-                            board)
+
+    if user.country == "germany" and \
+            user.expertise_level in ("ausbildung", "duales_studium"):
+        # Ausbildung / Duales-Studium mode: the generic boards do not carry
+        # apprenticeship or dual-study openings. Fetch them from
+        # meine-ausbildung-in-deutschland.de, optionally narrowed by
+        # occupational group (IHK Berufsgruppe ids) and by concrete training
+        # occupations. Extra industries (aviation, media) have no IHK
+        # checkbox, so they are fetched as free-text keywords instead.
+        from .ausbildung import (extra_by_id, is_duales_studium,
+                                 resolve_ausbildung_track)
+        group_ids = [g for g in user.ausbildung_berufsgruppen
+                     if g.isdigit()]
+        extra_keywords = [extra_by_id(g).keyword
+                          for g in user.ausbildung_berufsgruppen
+                          if not g.isdigit() and extra_by_id(g)]
+        occupation_keywords = list(user.ausbildung_positions)
+        level = user.expertise_level
+        log.info("%s mode: fetching training postings from "
+                 "meine-ausbildung-in-deutschland.de ...", level)
+        found: list[JobPosting] = []
+        try:
+            if group_ids or occupation_keywords or not extra_keywords:
+                found += meine_ausbildung.fetch_jobs(
+                    session, settings.location, occupation_keywords,
+                    settings.max_jobs, radius_km=settings.radius_km,
+                    berufsgruppen=group_ids)
+            if extra_keywords:
+                found += meine_ausbildung.fetch_jobs(
+                    session, settings.location, extra_keywords,
+                    settings.max_jobs, radius_km=settings.radius_km)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("meine_ausbildung failed: %s", exc)
+        if not found:
+            log.info("  no results from meine_ausbildung")
+        # Duales Studium is a separate programme: the duales_studium level
+        # keeps only those postings, while the ausbildung level drops them
+        # unless the user explicitly opted in.
+        include_ds = (level == "duales_studium"
+                      or user.ausbildung_include_duales_studium)
+        kept: list[JobPosting] = []
+        for job in found:
+            if is_duales_studium(job.title) and not include_ds:
                 continue
-            log.info("scraping industry portal %s (%s) ...",
-                     board, INDUSTRIES[ind_key].label)
-            try:
-                found = fetch(session, settings.location, all_keywords,
-                              settings.max_jobs)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("industry portal %s failed: %s", board, exc)
-                found = []
-            if not found:
-                log.info("  no results from industry portal %s", board)
-            for job in found:
-                if not job.track:
-                    job.track = tracks_by_title.get(job.title, "")
-                jobs.append(job)
+            if not job.track:
+                job.track = resolve_ausbildung_track(
+                    job.title, user.ausbildung_berufsgruppen)
+            kept.append(job)
+        dropped = len(found) - len(kept)
+        if dropped:
+            log.info("  filtered out %d Duales-Studium posting(s)", dropped)
+        jobs.extend(kept)
+    else:
+        all_profiles = refresh_search_profiles()
+        selected = {name: prof for name, prof in all_profiles.items()
+                    if profiles is None or name in profiles}
+        if not selected:
+            log.warning("no search profiles configured - nothing to search "
+                        "for")
+            return jobs
+        for profile_name, profile in selected.items():
+            for board in boards:
+                fetch = BOARDS[board]
+                log.info("scraping %s for profile '%s' ...", board,
+                         profile_name)
+                try:
+                    found = fetch(session, settings.location,
+                                  profile["keywords"], settings.max_jobs)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("board %s failed: %s", board, exc)
+                    found = []
+                if not found:
+                    log.info("  no results from %s (possibly bot-protected)",
+                             board)
+                for job in found:
+                    job.track = profile["track"]  # tentative, classifier may override
+                    jobs.append(job)
+
+        # Industry portals: fetched ONLY when the requested positions belong
+        # to that industry (gated during setup, stored in profile.industries).
+        industry_keys = [k for k in (user.industries or []) if k in INDUSTRIES]
+        if industry_keys:
+            from .wizard import vocabulary_for
+            tracks_by_title = {
+                title: track for title, track, _ind in
+                vocabulary_for(language_for(user.country))
+            }
+            all_keywords: list[str] = []
+            for prof in selected.values():
+                for kw in prof["keywords"]:
+                    if kw not in all_keywords:
+                        all_keywords.append(kw)
+            for ind_key in industry_keys:
+                board = INDUSTRIES[ind_key].board
+                fetch = BOARDS_INDUSTRIES.get(board)
+                if fetch is None:
+                    log.warning("no scraper registered for industry portal "
+                                "'%s'", board)
+                    continue
+                log.info("scraping industry portal %s (%s) ...",
+                         board, INDUSTRIES[ind_key].label)
+                try:
+                    found = fetch(session, settings.location, all_keywords,
+                                  settings.max_jobs)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("industry portal %s failed: %s", board, exc)
+                    found = []
+                if not found:
+                    log.info("  no results from industry portal %s", board)
+                for job in found:
+                    if not job.track:
+                        job.track = tracks_by_title.get(job.title, "")
+                    jobs.append(job)
 
     # global dedupe by url
     seen_urls = set()
