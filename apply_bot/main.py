@@ -83,13 +83,19 @@ def collect_jobs(settings: Settings, boards: list[str],
         # occupations. Extra industries (aviation, media) have no IHK
         # checkbox, so they are fetched as free-text keywords instead.
         from .ausbildung import (extra_by_id, is_duales_studium,
+                                 is_retail_posting,
+                                 resolve_ausbildung_queries,
                                  resolve_ausbildung_track)
         group_ids = [g for g in user.ausbildung_berufsgruppen
                      if g.isdigit()]
         extra_keywords = [extra_by_id(g).keyword
                           for g in user.ausbildung_berufsgruppen
                           if not g.isdigit() and extra_by_id(g)]
-        occupation_keywords = list(user.ausbildung_positions)
+        # A broad "Kaufmaennische Ausbildung" request is expanded to the
+        # concrete sales-oriented commercial occupations and retail postings
+        # are opted out (see resolve_ausbildung_queries).
+        occupation_keywords, exclude_retail = resolve_ausbildung_queries(
+            user.ausbildung_positions)
         level = user.expertise_level
         log.info("%s mode: fetching training postings from "
                  "meine-ausbildung-in-deutschland.de ...", level)
@@ -114,16 +120,22 @@ def collect_jobs(settings: Settings, boards: list[str],
         include_ds = (level == "duales_studium"
                       or user.ausbildung_include_duales_studium)
         kept: list[JobPosting] = []
+        dropped_ds = dropped_retail = 0
         for job in found:
             if is_duales_studium(job.title) and not include_ds:
+                dropped_ds += 1
+                continue
+            if exclude_retail and is_retail_posting(job.title):
+                dropped_retail += 1
                 continue
             if not job.track:
                 job.track = resolve_ausbildung_track(
                     job.title, user.ausbildung_berufsgruppen)
             kept.append(job)
-        dropped = len(found) - len(kept)
-        if dropped:
-            log.info("  filtered out %d Duales-Studium posting(s)", dropped)
+        if dropped_ds:
+            log.info("  filtered out %d Duales-Studium posting(s)", dropped_ds)
+        if dropped_retail:
+            log.info("  filtered out %d retail posting(s)", dropped_retail)
         jobs.extend(kept)
     else:
         all_profiles = refresh_search_profiles()

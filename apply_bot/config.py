@@ -6,6 +6,7 @@ or search-specific is hardcoded here.
 """
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,11 +15,39 @@ from .user_profile import UserProfile, PROFILE_FILE, TRACK_SERVICE, TRACK_TECHNI
 
 ROOT = Path(__file__).resolve().parent.parent
 
+log = logging.getLogger(__name__)
+
 BEWERBUNGEN_DIR = ROOT / "bewerbungen"
 CVS_DIR = ROOT / "cvs"
 OUTBOX_DIR = ROOT / "bewerbungen"          # final docx files land here
 FALLBACK_DIR = ROOT / "application_queue"  # per-application folders for manual finishing
 STATE_FILE = ROOT / ".apply_bot_state.json"
+
+
+def _load_env_file() -> None:
+    """Load KEY=VALUE pairs from the repo-root .env into os.environ.
+
+    Real environment variables win; the file only fills in what is missing.
+    """
+    env_file = ROOT / ".env"
+    if not env_file.is_file():
+        return
+    try:
+        lines = env_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip("\"'")
+        if key:
+            os.environ.setdefault(key, value)
+
+
+_load_env_file()
 
 MAX_JOBS_PER_BOARD = int(os.environ.get("EMPLOYIM_MAX_JOBS", "25"))
 
@@ -104,7 +133,7 @@ def refresh_search_profiles() -> dict[str, dict]:
 LLM_PRESETS = {
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
-        "model": "meta-llama/llama-3.3-70b-instruct:free",
+        "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
         "note": "free API key at openrouter.ai",
     },
     "groq": {
@@ -114,7 +143,7 @@ LLM_PRESETS = {
     },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "model": "gemini-2.0-flash",
+        "model": "gemini-3.6-flash",
         "note": "free API key at aistudio.google.com",
     },
     "cerebras": {
@@ -136,27 +165,52 @@ LLM_PRESETS = {
 }
 
 
+def _preset_or_default(name: str) -> dict:
+    preset = LLM_PRESETS.get(name)
+    if preset is None:
+        log.warning("Unknown LLM preset %r - using pollinations defaults", name)
+        preset = LLM_PRESETS["pollinations"]
+    return preset
+
+
 @dataclass
 class LLMConfig:
     base_url: str = ""
     api_key: str = ""
     model: str = ""
     plain_text: bool = False
+    # Used when the primary endpoint runs out of quota / credits / goes down.
+    fallback: "LLMConfig | None" = None
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
         preset_name = os.environ.get("EMPLOYIM_LLM_PRESET", "pollinations").lower()
-        preset = LLM_PRESETS.get(preset_name, LLM_PRESETS["pollinations"])
+        preset = _preset_or_default(preset_name)
         return cls(
             base_url=os.environ.get("EMPLOYIM_BASE_URL", preset["base_url"]),
             api_key=os.environ.get("EMPLOYIM_API_KEY", ""),
             model=os.environ.get("EMPLOYIM_MODEL", preset["model"]),
             plain_text=bool(preset.get("plain_text", False)),
+            fallback=_fallback_from_env(),
         )
 
     @property
     def configured(self) -> bool:
         return bool(self.base_url and self.model)
+
+
+def _fallback_from_env() -> "LLMConfig | None":
+    """Secondary endpoint from EMPLOYIM_FALLBACK_* vars (None if unset)."""
+    preset_name = os.environ.get("EMPLOYIM_FALLBACK_PRESET", "").strip().lower()
+    if not preset_name:
+        return None
+    preset = _preset_or_default(preset_name)
+    return LLMConfig(
+        base_url=os.environ.get("EMPLOYIM_FALLBACK_BASE_URL", preset["base_url"]),
+        api_key=os.environ.get("EMPLOYIM_FALLBACK_API_KEY", ""),
+        model=os.environ.get("EMPLOYIM_FALLBACK_MODEL", preset["model"]),
+        plain_text=bool(preset.get("plain_text", False)),
+    )
 
 
 @dataclass

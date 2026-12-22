@@ -90,6 +90,23 @@ $env:EMPLOYIM_LLM_PRESET = "groq"
 $env:EMPLOYIM_API_KEY    = "gsk_..."
 ```
 
+### Fallback endpoint
+
+You can configure a second endpoint that takes over automatically when the
+primary one is exhausted (e.g. OpenRouter's free daily quota used up) or
+fails. Set `EMPLOYIM_FALLBACK_PRESET` plus its own key/model in `.env`:
+
+```powershell
+EMPLOYIM_LLM_PRESET=openrouter
+EMPLOYIM_API_KEY=sk-or-v1-...
+EMPLOYIM_FALLBACK_PRESET=gemini
+EMPLOYIM_FALLBACK_API_KEY=...
+EMPLOYIM_FALLBACK_MODEL=gemini-3.6-flash
+```
+
+A quota-exhaustion error switches over immediately; transient rate limits
+and overloads are retried first, then handed to the fallback.
+
 ## Industry portals
 
 Some industries have dedicated job boards that generic scrapers miss. They are

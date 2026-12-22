@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from .user_profile import TRACK_SERVICE, TRACK_TECHNICAL
 
@@ -199,6 +199,7 @@ AUSBILDUNG_VOCABULARY: Tuple[Ausbildungsberuf, ...] = (
     Ausbildungsberuf("Baecker", TRACK_SERVICE,
                      ("baeckerei", "baking", "baker")),
     Ausbildungsberuf("Konditor", TRACK_SERVICE, ("konditorei", "pastry")),
+    Ausbildungsberuf("Industriekaufmann", TRACK_SERVICE, ("industrie",)),
     Ausbildungsberuf("Einzelhandelskaufmann", TRACK_SERVICE,
                      ("einzelhandel", "retail", "handel")),
     Ausbildungsberuf("Gross- und Aussenhandelskaufmann", TRACK_SERVICE,
@@ -215,6 +216,12 @@ AUSBILDUNG_VOCABULARY: Tuple[Ausbildungsberuf, ...] = (
                       "office")),
     Ausbildungsberuf("Erzieher", TRACK_SERVICE,
                      ("erziehung", "kita", "educator")),
+    # Broad commercial request, not a concrete occupation: sent to the
+    # portal as-is it mostly matches retail postings, so it is expanded to
+    # SALES_COMMERCIAL_OCCUPATIONS at fetch time and retail hits are opted
+    # out (see resolve_ausbildung_queries / is_retail_posting).
+    Ausbildungsberuf("Kaufmaennische Ausbildung", TRACK_SERVICE,
+                     ("kaufmaennisch", "commercial")),
 )
 
 
@@ -239,6 +246,63 @@ def match_ausbildung_title(text: str) -> Tuple[Optional[Ausbildungsberuf], float
             if score > best_score:
                 best, best_score = entry, score
     return best, best_score
+
+
+# ---------------------------------------------------------------------------
+# Broad commercial requests ("Kaufmaennische Ausbildung") are expanded to
+# the concrete, sales-oriented commercial occupations below, and retail
+# postings are filtered out of the results.
+# ---------------------------------------------------------------------------
+BROAD_COMMERCIAL_TITLE = "Kaufmaennische Ausbildung"
+
+SALES_COMMERCIAL_OCCUPATIONS: Tuple[str, ...] = (
+    "Industriekaufmann",
+    "Gross- und Aussenhandelskaufmann",
+)
+
+RETAIL_TITLE_FRAGMENTS: Tuple[str, ...] = (
+    "einzelhandel", "einzelhaendl", "retail",
+)
+
+
+def is_retail_posting(title: str) -> bool:
+    """True for retail-flavoured training postings (Kaufmann/-frau im
+    Einzelhandel, Einzelhandelskaufmann, Retail, ...)."""
+    from .umlaute import fold
+    folded = fold(title or "")
+    return any(frag in folded for frag in RETAIL_TITLE_FRAGMENTS)
+
+
+def resolve_ausbildung_queries(
+        keywords: Sequence[str]) -> Tuple[List[str], bool]:
+    """Map requested training occupations onto portal search queries.
+
+    A broad commercial request ("Kaufmaennische Ausbildung") is replaced by
+    the concrete sales-oriented commercial occupations and flags retail
+    postings for exclusion; any other keyword passes through unchanged.
+    Returns (queries, exclude_retail). An explicitly requested retail
+    occupation disables the exclusion so it keeps working.
+    """
+    queries: List[str] = []
+    broad_requested = False
+    for kw in keywords or ():
+        text = (kw or "").strip()
+        if not text:
+            continue
+        match, score = match_ausbildung_title(text)
+        if (match is not None and match.title == BROAD_COMMERCIAL_TITLE
+                and score >= MATCH_THRESHOLD):
+            broad_requested = True
+            continue
+        if text not in queries:
+            queries.append(text)
+    exclude_retail = broad_requested and not any(
+        is_retail_posting(kw) for kw in queries)
+    if broad_requested:
+        for occupation in SALES_COMMERCIAL_OCCUPATIONS:
+            if occupation not in queries:
+                queries.append(occupation)
+    return queries, exclude_retail
 
 
 def group_by_id(group_id: str) -> Optional[Berufsgruppe]:
