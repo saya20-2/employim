@@ -8,11 +8,13 @@ import json
 import logging
 import re
 import time
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import requests
 
 from .config import LLMConfig
+from .usage_tracker import (UsageTracker, fetch_openrouter_limits,
+                            render_usage_bar)
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +30,8 @@ class LLMClient:
     # LLMError and can fall back to template letters, instead of the run
     # appearing stuck while an endpoint is out of quota or overloaded.
     def __init__(self, cfg: LLMConfig, timeout: int = 240, retries: int = 4,
-                 budget: float | None = None):
+                 budget: float | None = None,
+                 on_usage: Callable[[str], None] | None = None):
         self.cfg = cfg
         self.timeout = timeout
         self.retries = retries
@@ -39,11 +42,20 @@ class LLMClient:
                 budget = 60.0
         self.budget = budget
         self.session = requests.Session()
+        # Quota tracking: collects rate-limit info from every response and
+        # hands a rendered usage bar to `on_usage` after each chat() call.
+        self.usage = UsageTracker()
+        self.on_usage = on_usage
+        self._last_usage_text = ""
+        self._openrouter_key_fetched = False
 
     def chat(self, messages: List[dict], *, temperature: float = 0.7,
              max_tokens: int = 1600, json_mode: bool = False) -> str:
         if not self.cfg.configured:
             raise LLMError("LLM not configured (set EMPLOYIM_BASE_URL / EMPLOYIM_MODEL)")
+        # One-off: OpenRouter's /api/v1/key reports free-tier quota used and
+        # limit without spending a chat request on it.
+        self._maybe_fetch_openrouter_limits()
         # Try the primary endpoint first, then every configured fallback
         # (EMPLOYIM_FALLBACK_*, EMPLOYIM_FALLBACK2_*, EMPLOYIM_FALLBACK3_*)
         # in order while the previous one is exhausted or broken. The whole
@@ -53,31 +65,66 @@ class LLMClient:
                      if cfg.configured]
         deadline = time.monotonic() + self.budget
         last_err: Optional[LLMError] = None
-        for idx, cfg in enumerate(endpoints):
-            if time.monotonic() >= deadline:
-                last_err = last_err or LLMError(
-                    f"no LLM answer within the {self.budget:.0f}s budget")
-                break
-            try:
-                if cfg.plain_text:
-                    return self._chat_plain(cfg, messages, temperature=temperature,
-                                            deadline=deadline)
-                return self._chat_openai(cfg, messages, temperature=temperature,
-                                         max_tokens=max_tokens, json_mode=json_mode,
-                                         deadline=deadline,
-                                         has_next=idx + 1 < len(endpoints))
-            except LLMError as exc:
-                last_err = exc
-                if idx + 1 < len(endpoints):
-                    log.warning("LLM endpoint failed (%s) - trying fallback endpoint",
-                                exc)
-        raise last_err  # type: ignore[misc]  # always set when endpoints is non-empty
+        try:
+            for idx, cfg in enumerate(endpoints):
+                if time.monotonic() >= deadline:
+                    last_err = last_err or LLMError(
+                        f"no LLM answer within the {self.budget:.0f}s budget")
+                    break
+                try:
+                    if cfg.plain_text:
+                        return self._chat_plain(cfg, messages, temperature=temperature,
+                                                deadline=deadline)
+                    return self._chat_openai(cfg, messages, temperature=temperature,
+                                             max_tokens=max_tokens, json_mode=json_mode,
+                                             deadline=deadline,
+                                             has_next=idx + 1 < len(endpoints))
+                except LLMError as exc:
+                    last_err = exc
+                    if idx + 1 < len(endpoints):
+                        log.warning("LLM endpoint failed (%s) - trying fallback endpoint",
+                                    exc)
+            raise last_err  # type: ignore[misc]  # always set when endpoints is non-empty
+        finally:
+            self._report_usage()
 
     def _sleep(self, seconds: float, deadline: float) -> None:
         """Sleep, but never longer than the remaining chat() budget."""
         remaining = deadline - time.monotonic()
         if remaining > 0:
             time.sleep(min(seconds, remaining))
+
+    # -- usage tracking --------------------------------------------------------
+    def _maybe_fetch_openrouter_limits(self) -> None:
+        """Once per run, ask OpenRouter how much free-tier quota is left.
+
+        GET /api/v1/key answers with used/limit/remaining for free-model
+        requests, so the usage bar shows a real number even before a 429
+        arrives. Never raises - a failed lookup just means no bar for that
+        provider.
+        """
+        if self._openrouter_key_fetched:
+            return
+        for cfg in [self.cfg] + self.cfg.fallbacks:
+            if "openrouter" in cfg.base_url.lower() and cfg.api_key:
+                self._openrouter_key_fetched = True
+                key_data = fetch_openrouter_limits(cfg.api_key)
+                if key_data:
+                    self.usage.record_openrouter_key(key_data)
+                return
+
+    def _report_usage(self) -> None:
+        """Hand the current usage bar to the caller (deduplicated)."""
+        if self.on_usage is None:
+            return
+        text = render_usage_bar(self.usage.snapshots)
+        if not text or text == self._last_usage_text:
+            return
+        self._last_usage_text = text
+        try:
+            self.on_usage(text)
+        except Exception:  # noqa: BLE001 - display must never break a run
+            log.debug("usage bar display failed", exc_info=True)
 
     # -- OpenAI-compatible ---------------------------------------------------
     def _chat_openai(self, cfg: LLMConfig, messages, *, temperature,
@@ -124,6 +171,13 @@ class LLMClient:
                 resp = self.session.post(url, headers=headers,
                                          data=json.dumps(payload),
                                          timeout=min(self.timeout, remaining))
+                # Track quota for the usage bar, whatever the answer is.
+                self.usage.record_from_headers(cfg.base_url, resp.headers,
+                                               resp.status_code)
+                if resp.status_code >= 400:
+                    # Gemini only reports quota info in the error body.
+                    self.usage.record_from_body(cfg.base_url, resp.text,
+                                                resp.status_code)
                 if resp.status_code in (429, 503):
                     # rate-limited, daily quota exhausted or overloaded
                     # ("high demand"). Keep the server's own message (it

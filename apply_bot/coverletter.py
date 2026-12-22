@@ -168,6 +168,8 @@ def generate_cover_letter(job: JobPosting, track: str, llm: LLMClient) -> str:
         system = (SYSTEM_TECHNICAL if track == TRACK_TECHNICAL
                   else SYSTEM_SERVICE)
         system += "\n" + SYSTEM_COMMON_RULES + "\n" + _fact_sheet()
+        if get_profile().coverletter_prompt:
+            system += "\n\n" + get_profile().coverletter_prompt
         user = (
             f"Stellenanzeige:\n"
             f"Titel: {job.title}\nFirma: {job.company}\n"
@@ -180,6 +182,8 @@ def generate_cover_letter(job: JobPosting, track: str, llm: LLMClient) -> str:
         system = (SYSTEM_TECHNICAL_EN if track == TRACK_TECHNICAL
                   else SYSTEM_SERVICE_EN)
         system += "\n" + SYSTEM_COMMON_RULES_EN + "\n" + _fact_sheet()
+        if get_profile().coverletter_prompt:
+            system += "\n\n" + get_profile().coverletter_prompt
         user = (
             f"Job posting:\n"
             f"Title: {job.title}\nCompany: {job.company}\n"

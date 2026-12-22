@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 BEWERBUNGEN_DIR = ROOT / "bewerbungen"
 CVS_DIR = ROOT / "cvs"
 OUTBOX_DIR = ROOT / "bewerbungen"          # final docx files land here
+ZEUGNISSE_DIR = ROOT / "zeugnisse"         # reference letters / certificates
 FALLBACK_DIR = ROOT / "application_queue"  # per-application folders for manual finishing
 STATE_FILE = ROOT / ".apply_bot_state.json"
 

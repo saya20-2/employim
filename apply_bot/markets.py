@@ -234,3 +234,54 @@ def is_valid_postal(country_key: str, text: str) -> bool:
     if not pattern:
         return True
     return bool(re.fullmatch(pattern, text.strip(), flags=re.IGNORECASE))
+
+
+# ---------------------------------------------------------------------------
+# Postal code -> city lookup (free, keyless zippopotam.us service)
+# ---------------------------------------------------------------------------
+ZIP_CITY_ENDPOINT = "https://api.zippopotam.us"
+
+# country key -> zippopotam.us country path ("international" has none)
+ZIP_CITY_PATHS = {
+    "germany": "de",
+    "austria": "at",
+    "switzerland": "ch",
+    "usa": "us",
+    "uk": "gb",
+}
+
+
+def city_for_postal(country_key: str, postal_code: str) -> Optional[str]:
+    """Resolve a postal code to its city name (e.g. 72622 -> Nuertingen).
+
+    Returns None when the country is not supported, the postal code is
+    unknown to the service, or the lookup fails (offline, timeout) - callers
+    should then fall back to asking the user for the city.
+    """
+    code = ZIP_CITY_PATHS.get(country_key)
+    postal = (postal_code or "").strip()
+    if not code or not postal:
+        return None
+    if code == "gb":
+        # zippopotam.us only knows UK outward codes ("SW1A" from "SW1A 1AA")
+        postal = postal.split()[0]
+    elif code == "us":
+        # zippopotam.us only knows 5-digit ZIPs (not the +4 extension)
+        postal = postal.split("-")[0]
+    try:
+        import requests
+        resp = requests.get(
+            f"{ZIP_CITY_ENDPOINT}/{code}/{postal.replace(' ', '')}",
+            timeout=5)
+        if resp.status_code != 200:
+            return None
+        places = resp.json().get("places") or []
+    except Exception:
+        return None
+    names = [str(p.get("place name", "")).strip() for p in places]
+    names = [n for n in names if n]
+    if not names:
+        return None
+    # some countries (e.g. Switzerland) list many delivery areas of the
+    # same town - the plain town name is the shortest entry
+    return min(names, key=len)

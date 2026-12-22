@@ -48,8 +48,8 @@ On first run a short interactive setup walks you through:
   concrete training occupations - all fuzzy-matched like the other inputs,
 - **your location** (postal code or city name - the format is validated per
   country, e.g. 5-digit German ZIP, US ZIP+4, UK postcode; a valid postal
-  code already pins the location down, so the city is only asked when no
-  postal code is entered),
+  code auto-fills the city for it (e.g. 72622 -> Nuertingen), and the city
+  is only asked when no postal code is entered),
 - **your commute** - how many minutes rush hour takes you to work, by car or
   public transit, and which method you prefer (your search radius is derived
   from that),
@@ -115,6 +115,30 @@ cover letter/classification call is capped by an overall time budget
 dead or exhausted endpoint chain cannot stall a run for minutes - it falls
 back to template letters instead. Ctrl+C stops the run at any point and
 saves progress.
+
+### Quota usage bar
+
+After every LLM call, employim prints a small progress bar showing how much
+of the provider's quota has been used and when it resets, for example:
+
+```
+openrouter: [####################] 50/50 (EXHAUSTED)  resets in 5h 23m
+groq:       [##########----------] 40/100  resets in 3h 05m
+```
+
+Note: these are per-day **request** quotas, not token limits. Where a
+provider does not report limits, nothing is printed.
+
+Where the data comes from:
+
+- **OpenRouter** - fetched once per run from `GET /api/v1/key`
+  (free-model daily request counters), plus 429 response headers
+  (`X-RateLimit-Limit/Remaining/Reset`).
+- **Groq** - rate-limit headers present on every response
+  (`x-ratelimit-limit/remaining/reset-requests`).
+- **Google AI Studio (Gemini)** - no headers; usage is inferred from 429
+  error bodies that state the daily request limit and retry time.
+- **Pollinations, Ollama, Cerebras** - no quota reporting available.
 
 ## Industry portals
 

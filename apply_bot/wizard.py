@@ -26,7 +26,8 @@ from typing import Dict, List, Optional, Tuple
 from .ausbildung import (MATCH_THRESHOLD, SUGGESTION_FLOOR, all_industries,
                           group_label, match_ausbildung_title, match_industry)
 from .markets import (COUNTRIES, Country, INDUSTRIES, country,
-                      is_valid_postal, language_for, match_country)
+                      city_for_postal, is_valid_postal, language_for,
+                      match_country)
 from .umlaute import fold
 from .user_profile import TRACK_SERVICE, TRACK_TECHNICAL, UserProfile
 
@@ -500,10 +501,14 @@ def _ask_location(profile: UserProfile, country_def: Country) -> None:
                   f"({country_def.label}: {hint}) - or leave it empty.")
             continue
         city = ""
-        if not plz:
-            # A valid postal code already pins the location down, so the
-            # city question would only be redundant - it is asked for just
-            # when there is no postal code.
+        if plz:
+            city = city_for_postal(country_def.key, plz) or ""
+            if city:
+                print(f"  -> {city} (auto-filled from the postal code)")
+            else:
+                city = _ask("City (lookup failed - or press Enter to skip)",
+                            allow_empty=True)
+        else:
             city = _ask("City")
             if not city:
                 print("  Please enter a city name.")

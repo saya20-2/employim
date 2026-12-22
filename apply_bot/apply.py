@@ -19,7 +19,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
-from .config import FALLBACK_DIR
+from .config import FALLBACK_DIR, ZEUGNISSE_DIR
 from .docx_builder import TRACK_LABEL, copy_cv, slugify
 from .scraper.base import JobPosting
 
@@ -78,10 +78,23 @@ def prepare_application_folder(job: JobPosting, track: str,
 
     cv_path = copy_cv(track, dest)
 
+    # Copy all files from the zeugnisse/ directory into the application folder
+    zeugnisse_files: list[str] = []
+    if ZEUGNISSE_DIR.is_dir():
+        zeugnisse_dest = dest / "zeugnisse"
+        zeugnisse_dest.mkdir(parents=True, exist_ok=True)
+        for zf in sorted(ZEUGNISSE_DIR.iterdir()):
+            if zf.is_file():
+                shutil.copy2(zf, zeugnisse_dest / zf.name)
+                zeugnisse_files.append(zf.name)
+        if not zeugnisse_files:
+            # remove empty dir if no files were found
+            zeugnisse_dest.rmdir()
+
     auto_ok, auto_msg = try_auto_apply(job)
 
     readme = _build_readme(job, track, docx_path.name, cv_path,
-                           auto_ok, auto_msg)
+                           auto_ok, auto_msg, zeugnisse_files)
     (dest / "README.md").write_text(readme, encoding="utf-8")
     log.info("prepared %s", dest)
     return dest
@@ -104,7 +117,8 @@ def rewrite_readme_result(folder: Path, auto_ok: bool, auto_msg: str) -> None:
 
 def _build_readme(job: JobPosting, track: str, docx_name: str,
                   cv_path: Optional[Path], auto_ok: bool,
-                  auto_msg: str) -> str:
+                  auto_msg: str,
+                  zeugnisse_files: Optional[list[str]] = None) -> str:
     track_label = TRACK_LABEL.get(track, track)
     status = "AUTO-APPLIED" if auto_ok else "MANUAL - READY TO SUBMIT"
     return f"""# Application: {job.title}
@@ -119,6 +133,7 @@ def _build_readme(job: JobPosting, track: str, docx_name: str,
 | **Job link** | {job.url} |
 | **Cover letter** | `{docx_name}` (also in `bewerbungen/`) |
 | **CV attached** | `{cv_path.name if cv_path else "MISSING - check cvs/ folder"}` |
+| **Zeugnisse** | `{("zeugnisse/ (" + str(len(zeugnisse_files)) + " file" + ("s" if len(zeugnisse_files) > 1 else "") + ")") if zeugnisse_files else "none"}` |
 
 ## Auto-apply result
 

@@ -51,6 +51,7 @@ class UserProfile:
     cv_technical: str = ""                             # path relative to repo root
     cv_service: str = ""
     letter_template: str = ""                          # optional .docx for fonts/layout
+    coverletter_prompt: str = ""                       # learned style prompt from past letters (empty = not yet learned)
 
     # --- travel --------------------------------------------------------------
     # Rush-hour door-to-door averages in km/h (traffic, lights and urban

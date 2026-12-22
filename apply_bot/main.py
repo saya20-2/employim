@@ -19,6 +19,7 @@ from .scraper import (arbeitsagentur, arbeitnow, career_aero, jobicy,
                       linkedin, meine_ausbildung, reliefweb, remoteok,
                       stepstone)
 from .config import STATE_FILE
+from .style_learner import learn_style
 from .markets import INDUSTRIES, country, language_for
 from .wizard import run_setup
 
@@ -234,12 +235,20 @@ def run(settings: Settings, boards: list[str], include_seen: bool,
         profiles: list[str] | None = None) -> int:
     ensure_dirs()
     seen = SeenStore(STATE_FILE)
-    llm = LLMClient(settings.llm) if settings.llm.configured else None
+    progress = ApplicationProgress()
+    # The LLM client prints a quota bar (e.g. "openrouter: [####----] 54/50
+    # (EXHAUSTED)  resets in 3h 12m") through the progress display after each
+    # chat() call, so quota changes are visible during long runs.
+    llm = (LLMClient(settings.llm, on_usage=progress.line)
+           if settings.llm.configured else None)
     if llm is None:
         log.warning("No LLM configured -> using template fallback letters. "
                     "Set EMPLOYIM_API_KEY (see README) for tailored letters.")
 
-    progress = ApplicationProgress()
+    # Learn cover-letter style from past applications if not yet done
+    if llm is not None:
+        learn_style(llm)
+
     progress.begin("profile")
     progress.advance()
 
