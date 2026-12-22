@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .ausbildung import (MATCH_THRESHOLD, SUGGESTION_FLOOR, all_industries,
                           group_label, match_ausbildung_title, match_industry)
-from .markets import COUNTRIES, Country, INDUSTRIES, is_valid_postal, match_country
+from .markets import (COUNTRIES, Country, INDUSTRIES, country,
+                      is_valid_postal, language_for, match_country)
 from .umlaute import fold
 from .user_profile import TRACK_SERVICE, TRACK_TECHNICAL, UserProfile
 
@@ -574,8 +576,116 @@ def _ask_cvs(profile: UserProfile) -> None:
     available = sorted(p.name for p in CVS_DIR.glob("*.pdf")) if CVS_DIR.exists() else []
     if available:
         print("  Available:", ", ".join(available))
-    profile.cv_technical = _ask("CV for technical/IT positions", allow_empty=True)
-    profile.cv_service = _ask("CV for service/retail positions", allow_empty=True)
+    profile.cv_technical = _ask_cv(
+        "CV for technical/IT positions", available)
+    profile.cv_service = _ask_cv(
+        "CV for service/retail positions", available)
+
+
+def _ask_cv(prompt: str, available: List[str]) -> str:
+    """Ask for one CV file name; validate it against the cvs/ folder."""
+    while True:
+        answer = _ask(prompt, allow_empty=True).strip()
+        if not answer:
+            return ""
+        # Accept a bare file name even when the user typed a path or the
+        # wrong folder, as long as it matches a PDF in cvs/.
+        match = next((name for name in available
+                      if name.lower() == Path(answer).name.lower()), None)
+        if match is not None:
+            return match
+        candidate = Path(answer)
+        if not candidate.is_absolute():
+            candidate = candidate if candidate.exists() else \
+                Path("cvs") / candidate.name
+        if candidate.exists():
+            return answer
+        print(f"  No such file - available in cvs/: "
+              f"{', '.join(available) if available else '(none)'}")
+
+
+def _edit_section(profile: UserProfile, key: str) -> None:
+    """Re-ask a single part of an existing profile."""
+    try:
+        country_def = country(profile.country)
+    except Exception:
+        country_def = next(iter(COUNTRIES.values()))
+    if key == "country":
+        _ask_country(profile)
+        return
+    if key == "level":
+        level = _ask_expertise(profile, country_def)
+        if level in ("ausbildung", "duales_studium"):
+            profile.positions = []
+            profile.industries = []
+            _ask_ausbildung(profile, level)
+        else:
+            profile.ausbildung_berufsgruppen = []
+            profile.ausbildung_positions = []
+            profile.ausbildung_include_duales_studium = False
+            _ask_positions(profile, country_def.language)
+        return
+    if key == "positions":
+        if profile.expertise_level in ("ausbildung", "duales_studium"):
+            _ask_ausbildung(profile, profile.expertise_level)
+        else:
+            _ask_positions(profile, language_for(profile.country))
+        return
+    if key == "location":
+        _ask_location(profile, country_def)
+    elif key == "commute":
+        _ask_travel(profile)
+    elif key == "identity":
+        _ask_identity(profile)
+    elif key == "cvs":
+        _ask_cvs(profile)
+
+
+PROFILE_SECTIONS: List[Tuple[str, str]] = [
+    ("country", "Search country"),
+    ("level", "Expertise level (qualified / Ausbildung / Duales Studium)"),
+    ("positions", "Positions / training occupations"),
+    ("location", "Location (ZIP + city)"),
+    ("commute", "Commute / search radius"),
+    ("identity", "Personal details for the cover letters"),
+    ("cvs", "CV files"),
+]
+
+
+def _edit_profile(profile: UserProfile) -> UserProfile:
+    """Let the user pick which parts of an existing profile to change.
+
+    The full first-run setup is NOT restarted: each section is re-asked
+    on its own, and pressing Enter at the menu keeps the profile exactly
+    as it is and continues with the run.
+    """
+    print("\nWhich part of the profile would you like to change?")
+    print("Press Enter to keep the profile as it is and continue.")
+    while True:
+        for i, (_key, label) in enumerate(PROFILE_SECTIONS, start=1):
+            print(f"  {i}. {label}")
+        raw = _ask("Change (number or name)", allow_empty=True).lower()
+        if not raw.strip() or fold(raw).strip() in ("done", "fertig",
+                                                    "weiter", "next"):
+            break
+        index: Optional[int] = None
+        if raw.isdigit() and 1 <= int(raw) <= len(PROFILE_SECTIONS):
+            index = int(raw) - 1
+        else:
+            needle = fold(raw).strip()
+            for i, (key, _label) in enumerate(PROFILE_SECTIONS):
+                if needle and (fold(key).startswith(needle)
+                               or needle.startswith(fold(key))):
+                    index = i
+                    break
+        if index is None:
+            print("  Please enter one of the numbers above, "
+                  "or press Enter to continue.")
+            continue
+        _edit_section(profile, PROFILE_SECTIONS[index][0])
+    profile.save()
+    print(f"\nProfile saved to {PROFILE_PATH_DISPLAY()}")
+    return profile
 
 
 def run_setup(force: bool = False) -> UserProfile:
@@ -609,6 +719,9 @@ def run_setup(force: bool = False) -> UserProfile:
             reconfig = _ask("Change anything? (j/n)", default="n").lower()
             if reconfig not in ("j", "ja", "y", "yes", ""):
                 return profile
+            # Selective editing: only the sections the user picks are
+            # re-asked - the rest of the profile is kept as it is.
+            return _edit_profile(profile)
     print("=" * 60)
     print("employim first-run setup")
     print("=" * 60)

@@ -78,7 +78,16 @@ def cv_for_track(track: str) -> Path | None:
         return None
     path = Path(rel)
     if not path.is_absolute():
-        path = ROOT / rel
+        # The setup lists plain file names from cvs/, so check there first,
+        # then allow sub-paths and repo-root-relative paths as fallbacks.
+        candidates = [CVS_DIR / path.name, CVS_DIR / path, ROOT / path]
+        for cand in candidates:
+            if cand.exists():
+                return cand
+        log.warning(
+            "configured CV %r for the %s track was not found (looked in %s "
+            "and %s)", rel, track, CVS_DIR, ROOT)
+        return None
     return path
 
 

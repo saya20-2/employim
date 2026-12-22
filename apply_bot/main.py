@@ -13,6 +13,7 @@ from .config import (FALLBACK_DIR, Settings, ensure_dirs, get_profile,
 from .coverletter import generate_cover_letter
 from .docx_builder import build_docx
 from .llm import LLMClient, LLMError
+from .progress import ApplicationProgress
 from .scraper import JobPosting, SeenStore, make_session
 from .scraper import (arbeitsagentur, arbeitnow, career_aero, jobicy,
                       linkedin, meine_ausbildung, reliefweb, remoteok,
@@ -69,10 +70,19 @@ def fallback_letter(job: JobPosting, track: str) -> str:
 
 
 def collect_jobs(settings: Settings, boards: list[str],
-                 profiles: list[str] | None = None) -> list[JobPosting]:
+                 profiles: list[str] | None = None,
+                 progress: ApplicationProgress | None = None) -> list[JobPosting]:
     session = make_session()
     jobs: list[JobPosting] = []
     user = get_profile()
+    fetch_done = 0
+
+    def _tick(total: int) -> None:
+        nonlocal fetch_done
+        fetch_done += 1
+        if progress is not None:
+            progress.update(fetch_done / total if total else 1.0,
+                            note=f"{fetch_done}/{total} boards")
 
     if user.country == "germany" and \
             user.expertise_level in ("ausbildung", "duales_studium"):
@@ -100,16 +110,22 @@ def collect_jobs(settings: Settings, boards: list[str],
         log.info("%s mode: fetching training postings from "
                  "meine-ausbildung-in-deutschland.de ...", level)
         found: list[JobPosting] = []
+        ausbildung_total = sum([
+            bool(group_ids or occupation_keywords or not extra_keywords),
+            bool(extra_keywords),
+        ]) or 1
         try:
             if group_ids or occupation_keywords or not extra_keywords:
                 found += meine_ausbildung.fetch_jobs(
                     session, settings.location, occupation_keywords,
                     settings.max_jobs, radius_km=settings.radius_km,
                     berufsgruppen=group_ids)
+                _tick(ausbildung_total)
             if extra_keywords:
                 found += meine_ausbildung.fetch_jobs(
                     session, settings.location, extra_keywords,
                     settings.max_jobs, radius_km=settings.radius_km)
+                _tick(ausbildung_total)
         except Exception as exc:  # noqa: BLE001
             log.warning("meine_ausbildung failed: %s", exc)
         if not found:
@@ -145,6 +161,8 @@ def collect_jobs(settings: Settings, boards: list[str],
             log.warning("no search profiles configured - nothing to search "
                         "for")
             return jobs
+        industry_keys = [k for k in (user.industries or []) if k in INDUSTRIES]
+        total_fetches = len(selected) * len(boards) + len(industry_keys)
         for profile_name, profile in selected.items():
             for board in boards:
                 fetch = BOARDS[board]
@@ -156,6 +174,7 @@ def collect_jobs(settings: Settings, boards: list[str],
                 except Exception as exc:  # noqa: BLE001
                     log.warning("board %s failed: %s", board, exc)
                     found = []
+                _tick(total_fetches)
                 if not found:
                     log.info("  no results from %s (possibly bot-protected)",
                              board)
@@ -165,7 +184,6 @@ def collect_jobs(settings: Settings, boards: list[str],
 
         # Industry portals: fetched ONLY when the requested positions belong
         # to that industry (gated during setup, stored in profile.industries).
-        industry_keys = [k for k in (user.industries or []) if k in INDUSTRIES]
         if industry_keys:
             from .wizard import vocabulary_for
             tracks_by_title = {
@@ -192,6 +210,7 @@ def collect_jobs(settings: Settings, boards: list[str],
                 except Exception as exc:  # noqa: BLE001
                     log.warning("industry portal %s failed: %s", board, exc)
                     found = []
+                _tick(total_fetches)
                 if not found:
                     log.info("  no results from industry portal %s", board)
                 for job in found:
@@ -220,14 +239,26 @@ def run(settings: Settings, boards: list[str], include_seen: bool,
         log.warning("No LLM configured -> using template fallback letters. "
                     "Set EMPLOYIM_API_KEY (see README) for tailored letters.")
 
-    jobs = collect_jobs(settings, boards, profiles)
-    log.info("collected %d unique postings", len(jobs))
+    progress = ApplicationProgress()
+    progress.begin("profile")
+    progress.advance()
 
+    progress.begin("scraping")
+    jobs = collect_jobs(settings, boards, profiles, progress=progress)
+    log.info("collected %d unique postings", len(jobs))
+    progress.advance()
+
+    if include_seen:
+        candidates = jobs
+    else:
+        candidates = [job for job in jobs if not seen.is_seen(job.job_id)]
+    total = len(candidates)
+
+    progress.begin("applications")
     prepared = 0
-    for job in jobs:
-        if not include_seen and seen.is_seen(job.job_id):
-            log.debug("skipping seen job: %s", job.title)
-            continue
+    for done, job in enumerate(candidates, start=1):
+        progress.update((done - 1) / total if total else 1.0,
+                        note=f"{done}/{total}")
         seen.add(job.job_id)
 
         track = classify(job, llm) or (job.track if job.title else None)
@@ -252,15 +283,16 @@ def run(settings: Settings, boards: list[str], include_seen: bool,
         if mode == "assist":
             auto_ok, auto_msg = assist_apply(job)
             rewrite_readme_result(folder, auto_ok, auto_msg)
-            print(f"  -> assist: {auto_msg}")
+            progress.line(f"  -> assist: {auto_msg}")
 
-        print(f"  -> {docx_path.name}\n     queue folder: {folder}")
+        progress.line(f"  -> {docx_path.name}\n     queue folder: {folder}")
 
         if limit and prepared >= limit:
             break
 
     seen.save()
-    print(f"\nDone. {prepared} application(s) prepared in {FALLBACK_DIR}.")
+    progress.finish()
+    progress.line(f"Done. {prepared} application(s) prepared in {FALLBACK_DIR}.")
     return prepared
 
 

@@ -127,7 +127,12 @@ def build_docx(job: JobPosting, track: str, letter_text: str) -> Path:
 def copy_cv(track: str, dest_dir: Path) -> Path | None:
     from .config import cv_for_track
     src = cv_for_track(track)
-    if src is None or not src.exists():
+    if src is None:
+        log.warning(
+            "No usable CV configured for the %s track - put the PDF into "
+            "the cvs/ folder and set it via --setup", track)
+        return None
+    if not src.exists():
         log.warning("CV not found: %s", src)
         return None
     dest = dest_dir / src.name
