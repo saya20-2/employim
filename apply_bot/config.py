@@ -147,7 +147,7 @@ LLM_PRESETS = {
     },
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "note": "free API key at console.groq.com",
     },
     "gemini": {
@@ -188,8 +188,9 @@ class LLMConfig:
     api_key: str = ""
     model: str = ""
     plain_text: bool = False
-    # Used when the primary endpoint runs out of quota / credits / goes down.
-    fallback: "LLMConfig | None" = None
+    # Chain of endpoints to try (in order) whenever the previous one runs
+    # out of quota / credits or goes down.
+    fallbacks: list["LLMConfig"] = field(default_factory=list)
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
@@ -200,7 +201,7 @@ class LLMConfig:
             api_key=os.environ.get("EMPLOYIM_API_KEY", ""),
             model=os.environ.get("EMPLOYIM_MODEL", preset["model"]),
             plain_text=bool(preset.get("plain_text", False)),
-            fallback=_fallback_from_env(),
+            fallbacks=_fallbacks_from_env(),
         )
 
     @property
@@ -208,18 +209,29 @@ class LLMConfig:
         return bool(self.base_url and self.model)
 
 
-def _fallback_from_env() -> "LLMConfig | None":
-    """Secondary endpoint from EMPLOYIM_FALLBACK_* vars (None if unset)."""
-    preset_name = os.environ.get("EMPLOYIM_FALLBACK_PRESET", "").strip().lower()
-    if not preset_name:
-        return None
-    preset = _preset_or_default(preset_name)
-    return LLMConfig(
-        base_url=os.environ.get("EMPLOYIM_FALLBACK_BASE_URL", preset["base_url"]),
-        api_key=os.environ.get("EMPLOYIM_FALLBACK_API_KEY", ""),
-        model=os.environ.get("EMPLOYIM_FALLBACK_MODEL", preset["model"]),
-        plain_text=bool(preset.get("plain_text", False)),
-    )
+def _fallbacks_from_env() -> "list[LLMConfig]":
+    """Fallback endpoints from EMPLOYIM_FALLBACK{,2,3}_* vars, in order.
+
+    Tier 1 uses EMPLOYIM_FALLBACK_PRESET/_BASE_URL/_API_KEY/_MODEL, tier 2
+    uses EMPLOYIM_FALLBACK2_*, tier 3 uses EMPLOYIM_FALLBACK3_*. A tier is
+    skipped unless its *_PRESET is set.
+    """
+    result: list[LLMConfig] = []
+    for suffix in ("", "2", "3"):
+        preset_name = os.environ.get(
+            f"EMPLOYIM_FALLBACK{suffix}_PRESET", "").strip().lower()
+        if not preset_name:
+            continue
+        preset = _preset_or_default(preset_name)
+        result.append(LLMConfig(
+            base_url=os.environ.get(
+                f"EMPLOYIM_FALLBACK{suffix}_BASE_URL", preset["base_url"]),
+            api_key=os.environ.get(f"EMPLOYIM_FALLBACK{suffix}_API_KEY", ""),
+            model=os.environ.get(
+                f"EMPLOYIM_FALLBACK{suffix}_MODEL", preset["model"]),
+            plain_text=bool(preset.get("plain_text", False)),
+        ))
+    return result
 
 
 @dataclass

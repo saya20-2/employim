@@ -256,39 +256,44 @@ def run(settings: Settings, boards: list[str], include_seen: bool,
 
     progress.begin("applications")
     prepared = 0
-    for done, job in enumerate(candidates, start=1):
-        progress.update((done - 1) / total if total else 1.0,
-                        note=f"{done}/{total}")
-        seen.add(job.job_id)
+    try:
+        for done, job in enumerate(candidates, start=1):
+            progress.update((done - 1) / total if total else 1.0,
+                            note=f"{done}/{total}")
+            seen.add(job.job_id)
 
-        track = classify(job, llm) or (job.track if job.title else None)
-        if track not in ("technical", "service"):
-            log.info("rejecting: %s (%s)", job.title, job.company)
-            continue
-        log.info("MATCH [%s]: %s @ %s", track, job.title, job.company)
+            track = classify(job, llm) or (job.track if job.title else None)
+            if track not in ("technical", "service"):
+                log.info("rejecting: %s (%s)", job.title, job.company)
+                continue
+            log.info("MATCH [%s]: %s @ %s", track, job.title, job.company)
 
-        try:
-            if llm is not None:
-                letter = generate_cover_letter(job, track, llm)
-            else:
+            try:
+                if llm is not None:
+                    letter = generate_cover_letter(job, track, llm)
+                else:
+                    letter = fallback_letter(job, track)
+            except LLMError as exc:
+                log.error("letter generation failed (%s), using fallback", exc)
                 letter = fallback_letter(job, track)
-        except LLMError as exc:
-            log.error("letter generation failed (%s), using fallback", exc)
-            letter = fallback_letter(job, track)
 
-        docx_path = build_docx(job, track, letter)
-        folder = prepare_application_folder(job, track, docx_path)
-        prepared += 1
+            docx_path = build_docx(job, track, letter)
+            folder = prepare_application_folder(job, track, docx_path)
+            prepared += 1
 
-        if mode == "assist":
-            auto_ok, auto_msg = assist_apply(job)
-            rewrite_readme_result(folder, auto_ok, auto_msg)
-            progress.line(f"  -> assist: {auto_msg}")
+            if mode == "assist":
+                auto_ok, auto_msg = assist_apply(job)
+                rewrite_readme_result(folder, auto_ok, auto_msg)
+                progress.line(f"  -> assist: {auto_msg}")
 
-        progress.line(f"  -> {docx_path.name}\n     queue folder: {folder}")
+            progress.line(f"  -> {docx_path.name}\n     queue folder: {folder}")
 
-        if limit and prepared >= limit:
-            break
+            if limit and prepared >= limit:
+                break
+    except KeyboardInterrupt:
+        progress.line("Interrupted - saving state and stopping.")
+        seen.save()
+        return prepared
 
     seen.save()
     progress.finish()
@@ -362,17 +367,21 @@ def main(argv=None) -> int:
                   f"(available: technical, service)")
             return 1
 
-    if args.dry_run:
-        jobs = collect_jobs(settings, boards, profiles)
-        llm = LLMClient(settings.llm) if settings.llm.configured else None
-        for job in jobs:
-            track = classify(job, llm) or job.track
-            print(f"[{track or 'reject':>9}] {job.title} @ {job.company} "
-                  f"({job.source}) {job.url}")
-        return 0
+    try:
+        if args.dry_run:
+            jobs = collect_jobs(settings, boards, profiles)
+            llm = LLMClient(settings.llm) if settings.llm.configured else None
+            for job in jobs:
+                track = classify(job, llm) or job.track
+                print(f"[{track or 'reject':>9}] {job.title} @ {job.company} "
+                      f"({job.source}) {job.url}")
+            return 0
 
-    run(settings, boards, args.include_seen, args.limit,
-        mode=args.mode, profiles=profiles)
+        run(settings, boards, args.include_seen, args.limit,
+            mode=args.mode, profiles=profiles)
+    except KeyboardInterrupt:
+        print("\nAborted.")
+        return 130
     return 0
 
 

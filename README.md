@@ -90,11 +90,13 @@ $env:EMPLOYIM_LLM_PRESET = "groq"
 $env:EMPLOYIM_API_KEY    = "gsk_..."
 ```
 
-### Fallback endpoint
+### Fallback endpoints
 
-You can configure a second endpoint that takes over automatically when the
-primary one is exhausted (e.g. OpenRouter's free daily quota used up) or
-fails. Set `EMPLOYIM_FALLBACK_PRESET` plus its own key/model in `.env`:
+You can configure up to three fallback endpoints that take over
+automatically when the previous one is exhausted (e.g. a free daily quota
+used up) or fails. Tier 1 uses `EMPLOYIM_FALLBACK_*`, tier 2
+`EMPLOYIM_FALLBACK2_*`, tier 3 `EMPLOYIM_FALLBACK3_*` (each with its own
+`_PRESET`, `_API_KEY`, `_MODEL`), set in `.env`:
 
 ```powershell
 EMPLOYIM_LLM_PRESET=openrouter
@@ -102,10 +104,17 @@ EMPLOYIM_API_KEY=sk-or-v1-...
 EMPLOYIM_FALLBACK_PRESET=gemini
 EMPLOYIM_FALLBACK_API_KEY=...
 EMPLOYIM_FALLBACK_MODEL=gemini-3.6-flash
+EMPLOYIM_FALLBACK2_PRESET=groq
+EMPLOYIM_FALLBACK2_API_KEY=gsk_...
 ```
 
 A quota-exhaustion error switches over immediately; transient rate limits
-and overloads are retried first, then handed to the fallback.
+and overloads are retried first, then handed to the next endpoint. Each
+cover letter/classification call is capped by an overall time budget
+(default 60 seconds, override with `EMPLOYIM_LLM_BUDGET` in seconds), so a
+dead or exhausted endpoint chain cannot stall a run for minutes - it falls
+back to template letters instead. Ctrl+C stops the run at any point and
+saves progress.
 
 ## Industry portals
 
