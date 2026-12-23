@@ -3,18 +3,9 @@ stores them in user_profile.json (gitignored).
 
 The first question is which country you are searching in - everything else
 (position vocabulary, postal-code format, default job boards, cover-letter
-language) adapts to it. Position input is validated and fuzzy-matched
-against a vocabulary of common job titles, so typos like "IT Technikerr"
-or "Kellrene" still land on the closest known position. Positions that
-belong to an industry (e.g. aviation) activate that industry's job portal.
-
-After the country you pick an expertise level: a qualified role (the regular
-positions flow), an Ausbildung, or a Duales Studium - for Germany the two
-training levels fetch ALL matching openings within your commute radius
-(source: meine-ausbildung-in-deutschland.de), optionally narrowed by industry
-and by concrete training occupations (both fuzzy-matched). Ausbildung and
-Duales Studium are treated as separate programmes; the Ausbildung search can
-opt in to also include Duales-Studium postings.
+language) adapts to it. Next you choose the employer sector (all employers
+or public sector / Oeffentlicher Dienst only), followed by the same decision
+tree of expertise level, industries/positions, location, and commute.
 """
 from __future__ import annotations
 
@@ -24,10 +15,13 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .ausbildung import (MATCH_THRESHOLD, SUGGESTION_FLOOR, all_industries,
-                          group_label, match_ausbildung_title, match_industry)
+                         group_label, match_ausbildung_title, match_industry)
+from .env_setup import prompt_environment_type
 from .markets import (COUNTRIES, Country, INDUSTRIES, country,
                       city_for_postal, is_valid_postal, language_for,
                       match_country)
+from .public_sector import (SECTOR_PUBLIC, SECTORS, is_public_sector_term,
+                            match_sector, sector_label)
 from .umlaute import fold
 from .user_profile import TRACK_SERVICE, TRACK_TECHNICAL, UserProfile
 
@@ -227,7 +221,6 @@ def _ask_int(prompt: str, *, lo: int, hi: int, default: int) -> int:
 
 
 def _similarity(a: str, b: str) -> float:
-    from .umlaute import fold
     fa, fb = fold(a), fold(b)
     if fa == fb:
         return 1.0
@@ -288,6 +281,30 @@ def _ask_country(profile: UserProfile) -> Country:
             profile.country = found.key
             return found
         print("  Sorry, I did not catch that. Please pick one of the listed countries.")
+
+
+def _ask_sector(profile: UserProfile, country_def: Country) -> str:
+    """Ask whether to include all employers or public sector only."""
+    print("\nWhich employer sector are you looking for?")
+    for i, (_key, label, _aliases) in enumerate(SECTORS, start=1):
+        print(f"  {i}. {label}")
+    if country_def.language == "de":
+        print("  (press Enter for 'All employers', or type 'Oeffentlicher Dienst' / 'public')")
+    else:
+        print("  (press Enter for 'All employers', or type 'public sector')")
+    while True:
+        raw = _ask("Sector", allow_empty=True, default="1")
+        if raw.isdigit() and 1 <= int(raw) <= len(SECTORS):
+            key = SECTORS[int(raw) - 1][0]
+            profile.sector = key
+            print(f"  -> {sector_label(key)}")
+            return key
+        found = match_sector(raw)
+        if found is not None:
+            profile.sector = found
+            print(f"  -> {sector_label(found)}")
+            return found
+        print("  Please enter 1 (all), 2 / 'Oeffentlicher Dienst' / 'public'.")
 
 
 # ---------------------------------------------------------------------------
@@ -354,7 +371,8 @@ def _ask_expertise(profile: UserProfile, country_def: Country) -> str:
         print("  Please answer 1, 2 or 3.")
 
 
-def _ask_fuzzy_list(question: str, prompt: str, *, matcher, name_of) -> List:
+def _ask_fuzzy_list(question: str, prompt: str, *, matcher, name_of,
+                    on_public_sector=None) -> List:
     """Ask for a comma-separated list and fuzzy-match every entry.
 
     matcher(text) -> (best, score); entries scoring below SUGGESTION_FLOOR
@@ -369,6 +387,21 @@ def _ask_fuzzy_list(question: str, prompt: str, *, matcher, name_of) -> List:
                                                      "keine"):
             return []
         entries = [e.strip() for e in raw.split(",") if e.strip()]
+        if on_public_sector is not None:
+            filtered: List[str] = []
+            sector_hit = False
+            for entry in entries:
+                if is_public_sector_term(entry):
+                    on_public_sector()
+                    sector_hit = True
+                else:
+                    filtered.append(entry)
+            if sector_hit:
+                print("  -> Public-sector filter enabled "
+                      "(private companies will be excluded).")
+                if not filtered:
+                    return []
+                entries = filtered
         accepted: List = []
         unknown: List[str] = []
         for entry in entries:
@@ -417,9 +450,14 @@ def _ask_ausbildung(profile: UserProfile, level: str = "ausbildung") -> None:
     print("\nAvailable industries:")
     for industry in all_industries():
         print(f"  - {industry.label}")
+
+    def _enable_public() -> None:
+        profile.sector = SECTOR_PUBLIC
+
     groups = _ask_fuzzy_list(
         "Which industries? (comma-separated, e.g.: IT, finance, gastronomy)",
-        "Industries", matcher=match_industry, name_of=lambda g: g.label)
+        "Industries", matcher=match_industry, name_of=lambda g: g.label,
+        on_public_sector=_enable_public)
     profile.ausbildung_berufsgruppen = [g.id for g in groups]
     print("  -> Industries: "
           + (", ".join(g.label for g in groups) if groups else "all"))
@@ -428,7 +466,8 @@ def _ask_ausbildung(profile: UserProfile, level: str = "ausbildung") -> None:
             "Which training occupations? (comma-separated, e.g.: "
             "Fachinformatiker, Kellner)",
             "Occupations", matcher=match_ausbildung_title,
-            name_of=lambda e: e.title)
+            name_of=lambda e: e.title,
+            on_public_sector=_enable_public)
         profile.ausbildung_positions = [e.title for e in entries]
         print("  -> Occupations: "
               + (", ".join(e.title for e in entries) if entries else "all"))
@@ -456,7 +495,12 @@ def _ask_positions(profile: UserProfile, lang: str) -> None:
         entries = [p.strip() for p in raw.split(",") if p.strip()]
         resolved: List[Tuple[str, str, str]] = []
         unknown: List[str] = []
+        sector_switched = False
         for entry in entries:
+            if is_public_sector_term(entry):
+                profile.sector = SECTOR_PUBLIC
+                sector_switched = True
+                continue
             match = _match_position(entry, vocab)
             if match is not None:
                 resolved.append((match, _track_of(vocab, match),
@@ -469,6 +513,13 @@ def _ask_positions(profile: UserProfile, lang: str) -> None:
                 resolved.append((entry, "", industry_match[0]))
             else:
                 unknown.append(entry)
+        if sector_switched:
+            print("  -> Public-sector filter enabled "
+                  "(private companies will be excluded).")
+            if not resolved and not unknown:
+                print("  Please also specify the job fields/positions you "
+                      "are looking for within the public sector.")
+                continue
         if unknown:
             print(f"  Could not match: {', '.join(unknown)}")
             print("  Try again, or rephrase (typos are matched automatically).")
@@ -609,14 +660,25 @@ def _ask_cv(prompt: str, available: List[str]) -> str:
               f"{', '.join(available) if available else '(none)'}")
 
 
+def _ask_environment(profile: UserProfile) -> str:
+    profile.environment_type = prompt_environment_type(profile.environment_type)
+    return profile.environment_type
+
+
 def _edit_section(profile: UserProfile, key: str) -> None:
     """Re-ask a single part of an existing profile."""
     try:
         country_def = country(profile.country)
     except Exception:
         country_def = next(iter(COUNTRIES.values()))
+    if key == "environment":
+        _ask_environment(profile)
+        return
     if key == "country":
         _ask_country(profile)
+        return
+    if key == "sector":
+        _ask_sector(profile, country_def)
         return
     if key == "level":
         level = _ask_expertise(profile, country_def)
@@ -647,7 +709,9 @@ def _edit_section(profile: UserProfile, key: str) -> None:
 
 
 PROFILE_SECTIONS: List[Tuple[str, str]] = [
+    ("environment", "Python environment (venv / system)"),
     ("country", "Search country"),
+    ("sector", "Employer sector (all / Oeffentlicher Dienst)"),
     ("level", "Expertise level (qualified / Ausbildung / Duales Studium)"),
     ("positions", "Positions / training occupations"),
     ("location", "Location (ZIP + city)"),
@@ -699,38 +763,34 @@ def run_setup(force: bool = False) -> UserProfile:
         profile = UserProfile.load()
         if profile.is_complete():
             print(f"Loaded existing profile: {profile.name} <{profile.email}>")
-            print(f"  country   : {profile.country}")
-            print(f"  level     : {profile.expertise_level}")
+            print(f"  environment: {profile.environment_type or 'not set'}")
+            print(f"  country    : {profile.country}")
+            print(f"  sector     : {sector_label(profile.sector)}")
+            print(f"  level      : {profile.expertise_level}")
+            print(f"  location   : {profile.location_display()} "
+                  f"(~{profile.travel_radius_km} km)")
             if profile.expertise_level in ("ausbildung", "duales_studium"):
-                print("  industries: "
-                      + (", ".join(group_label(g)
-                                   for g in profile.ausbildung_berufsgruppen)
-                         or "all"))
-                if profile.ausbildung_positions:
-                    print("  occupations: "
-                          + ", ".join(profile.ausbildung_positions))
+                inds = ", ".join(
+                    group_label(g) for g in profile.ausbildung_berufsgruppen
+                ) or "all"
+                print(f"  industries : {inds}")
                 if profile.expertise_level == "ausbildung":
-                    print("  duales studium: "
-                          + ("included"
-                             if profile.ausbildung_include_duales_studium
-                             else "excluded"))
+                    occs = ", ".join(profile.ausbildung_positions) or "all"
+                    print(f"  occupations: {occs}")
             else:
-                print(f"  positions : {', '.join(profile.positions)}")
-                if profile.industries:
-                    print(f"  industries: {', '.join(profile.industries)}")
-            print(f"  location  : {profile.location_display()}")
-            print(f"  commute   : {profile.commute_minutes} min "
-                  f"({profile.preferred_transport})")
-            reconfig = _ask("Change anything? (j/n)", default="n").lower()
-            if reconfig not in ("j", "ja", "y", "yes", ""):
-                return profile
-            # Selective editing: only the sections the user picks are
-            # re-asked - the rest of the profile is kept as it is.
+                print(f"  positions  : {', '.join(profile.positions)}")
             return _edit_profile(profile)
+    if PROFILE_EXISTS():
+        existing_env = UserProfile.load().environment_type
+        if existing_env:
+            profile.environment_type = existing_env
     print("=" * 60)
     print("employim first-run setup")
     print("=" * 60)
+    if force or not profile.environment_type:
+        _ask_environment(profile)
     country_def = _ask_country(profile)
+    _ask_sector(profile, country_def)
     level = _ask_expertise(profile, country_def)
     if level in ("ausbildung", "duales_studium"):
         _ask_ausbildung(profile, level)

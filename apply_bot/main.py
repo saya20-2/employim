@@ -3,49 +3,86 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 
-from .apply import prepare_application_folder, rewrite_readme_result
-from .browser_apply import assist_apply
-from .classifier import classify
-from .config import (FALLBACK_DIR, Settings, ensure_dirs, get_profile,
-                     refresh_search_profiles, set_profile,
-                     settings_from_profile)
-from .coverletter import generate_cover_letter
-from .docx_builder import build_docx
-from .llm import LLMClient, LLMError
-from .progress import ApplicationProgress
-from .scraper import JobPosting, SeenStore, make_session
-from .scraper import (arbeitsagentur, arbeitnow, career_aero, jobicy,
-                      linkedin, meine_ausbildung, reliefweb, remoteok,
-                      stepstone)
-from .config import STATE_FILE
-from .style_learner import learn_style
+from .env_setup import (ENV_VENV, ensure_environment,
+                        is_project_venv_active)
 from .markets import INDUSTRIES, country, language_for
+from .progress import ApplicationProgress
+from .public_sector import SECTOR_PUBLIC, classify_employer_sector
+from .user_profile import ROOT
 from .wizard import run_setup
 
 log = logging.getLogger("apply_bot")
 
-BOARDS = {
-    "linkedin": linkedin.fetch_jobs,
-    "stepstone": stepstone.fetch_jobs,
-    "arbeitnow": arbeitnow.fetch_jobs,
-    "arbeitsagentur": arbeitsagentur.fetch_jobs,
-}
+_RUNTIME_IMPORT_ERROR: ImportError | None = None
+BOARDS: dict = {}
+BOARDS_INDUSTRIES: dict = {}
 
-# Industry portals (e.g. aviation -> career.aero). These are ONLY fetched
-# when the user's requested positions actually belong to that industry -
-# the gating happens during setup and is stored in profile.industries.
-BOARDS_INDUSTRIES = {
-    "career_aero": career_aero.fetch_jobs,
-    "remoteok": remoteok.fetch_jobs,
-    "jobicy_health": jobicy.fetch_health_jobs,
-    "jobicy_accounting": jobicy.fetch_accounting_jobs,
-    "jobicy_sales": jobicy.fetch_sales_jobs,
-    "jobicy_engineering": jobicy.fetch_engineering_jobs,
-    "jobicy_education": jobicy.fetch_education_jobs,
-    "jobicy_media": jobicy.fetch_media_jobs,
-    "reliefweb": reliefweb.fetch_jobs,
-}
+
+def _import_runtime(*, raise_on_error: bool = False) -> bool:
+    """Import modules that depend on third-party packages.
+
+    Wrapped so `python -m apply_bot.main` can run `ensure_environment()`
+    first (e.g. creating `.venv` in a fresh Linux fish terminal) before
+    importing `requests` or `python-docx`.
+    """
+    global _RUNTIME_IMPORT_ERROR
+    global prepare_application_folder, rewrite_readme_result, assist_apply
+    global classify
+    global FALLBACK_DIR, STATE_FILE, Settings, ensure_dirs, get_profile
+    global refresh_search_profiles, set_profile, settings_from_profile
+    global generate_cover_letter, build_docx
+    global LLMClient, LLMError, LLMQuotaExhaustedError, render_usage_bar
+    global JobPosting, SeenStore, make_session
+    global arbeitsagentur, arbeitnow, career_aero, jobicy, linkedin
+    global meine_ausbildung, reliefweb, remoteok, stepstone
+    global learn_style, BOARDS, BOARDS_INDUSTRIES
+
+    try:
+        from .apply import prepare_application_folder, rewrite_readme_result
+        from .browser_apply import assist_apply
+        from .classifier import classify
+        from .config import (FALLBACK_DIR, STATE_FILE, Settings, ensure_dirs,
+                             get_profile, refresh_search_profiles, set_profile,
+                             settings_from_profile)
+        from .coverletter import generate_cover_letter
+        from .docx_builder import build_docx
+        from .llm import LLMClient, LLMError, LLMQuotaExhaustedError
+        from .scraper import JobPosting, SeenStore, make_session
+        from .scraper import (arbeitsagentur, arbeitnow, career_aero, jobicy,
+                              linkedin, meine_ausbildung, reliefweb, remoteok,
+                              stepstone)
+        from .style_learner import learn_style
+        from .usage_tracker import render_usage_bar
+    except ImportError as exc:
+        _RUNTIME_IMPORT_ERROR = exc
+        if raise_on_error:
+            raise
+        return False
+
+    _RUNTIME_IMPORT_ERROR = None
+    BOARDS = {
+        "linkedin": linkedin.fetch_jobs,
+        "stepstone": stepstone.fetch_jobs,
+        "arbeitnow": arbeitnow.fetch_jobs,
+        "arbeitsagentur": arbeitsagentur.fetch_jobs,
+    }
+    BOARDS_INDUSTRIES = {
+        "career_aero": career_aero.fetch_jobs,
+        "remoteok": remoteok.fetch_jobs,
+        "jobicy_health": jobicy.fetch_health_jobs,
+        "jobicy_accounting": jobicy.fetch_accounting_jobs,
+        "jobicy_sales": jobicy.fetch_sales_jobs,
+        "jobicy_engineering": jobicy.fetch_engineering_jobs,
+        "jobicy_education": jobicy.fetch_education_jobs,
+        "jobicy_media": jobicy.fetch_media_jobs,
+        "reliefweb": reliefweb.fetch_jobs,
+    }
+    return True
+
+
+_import_runtime(raise_on_error=False)
 
 
 def fallback_letter(job: JobPosting, track: str) -> str:
@@ -70,12 +107,51 @@ def fallback_letter(job: JobPosting, track: str) -> str:
     )
 
 
+def _prompt_api_exhausted(reason: str, llm: LLMClient | None,
+                          progress: ApplicationProgress | None = None) -> bool:
+    """Prompt the user when API usage runs out.
+
+    Returns True to continue without AI cover-letter generation (using
+    template fallback letters), or False to stop here.
+    """
+    if progress is not None:
+        progress.clear()
+
+    print("\n" + "=" * 72)
+    print("API usage / quota exhausted - cannot generate more AI cover letters.")
+    if reason:
+        print(f"Reason: {reason}")
+    if llm is not None and llm.usage.snapshots:
+        bar = render_usage_bar(llm.usage.snapshots)
+        if bar:
+            print(bar)
+    print("=" * 72)
+    print("Options:")
+    print("  1. Continue without AI cover-letter generation (uses template fallback)")
+    print("  2. Stop here")
+
+    while True:
+        try:
+            answer = input(
+                "Continue without AI cover letters, or stop here? (c)ontinue / (s)top: "
+            ).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("")
+            return False
+        if answer in ("1", "c", "cont", "continue", "y", "yes", "j", "ja"):
+            return True
+        if answer in ("2", "s", "stop", "n", "no", "q", "quit"):
+            return False
+        print("  Please enter 'c' (continue) or 's' (stop).")
+
+
 def collect_jobs(settings: Settings, boards: list[str],
                  profiles: list[str] | None = None,
                  progress: ApplicationProgress | None = None) -> list[JobPosting]:
     session = make_session()
     jobs: list[JobPosting] = []
     user = get_profile()
+    public_only = user.sector == SECTOR_PUBLIC
     fetch_done = 0
 
     def _tick(total: int) -> None:
@@ -87,12 +163,6 @@ def collect_jobs(settings: Settings, boards: list[str],
 
     if user.country == "germany" and \
             user.expertise_level in ("ausbildung", "duales_studium"):
-        # Ausbildung / Duales-Studium mode: the generic boards do not carry
-        # apprenticeship or dual-study openings. Fetch them from
-        # meine-ausbildung-in-deutschland.de, optionally narrowed by
-        # occupational group (IHK Berufsgruppe ids) and by concrete training
-        # occupations. Extra industries (aviation, media) have no IHK
-        # checkbox, so they are fetched as free-text keywords instead.
         from .ausbildung import (extra_by_id, is_duales_studium,
                                  is_retail_posting,
                                  resolve_ausbildung_queries,
@@ -102,9 +172,6 @@ def collect_jobs(settings: Settings, boards: list[str],
         extra_keywords = [extra_by_id(g).keyword
                           for g in user.ausbildung_berufsgruppen
                           if not g.isdigit() and extra_by_id(g)]
-        # A broad "Kaufmaennische Ausbildung" request is expanded to the
-        # concrete sales-oriented commercial occupations and retail postings
-        # are opted out (see resolve_ausbildung_queries).
         occupation_keywords, exclude_retail = resolve_ausbildung_queries(
             user.ausbildung_positions)
         level = user.expertise_level
@@ -131,9 +198,6 @@ def collect_jobs(settings: Settings, boards: list[str],
             log.warning("meine_ausbildung failed: %s", exc)
         if not found:
             log.info("  no results from meine_ausbildung")
-        # Duales Studium is a separate programme: the duales_studium level
-        # keeps only those postings, while the ausbildung level drops them
-        # unless the user explicitly opted in.
         include_ds = (level == "duales_studium"
                       or user.ausbildung_include_duales_studium)
         kept: list[JobPosting] = []
@@ -163,28 +227,38 @@ def collect_jobs(settings: Settings, boards: list[str],
                         "for")
             return jobs
         industry_keys = [k for k in (user.industries or []) if k in INDUSTRIES]
-        total_fetches = len(selected) * len(boards) + len(industry_keys)
+        sector_suffix = ("oeffentlicher Dienst"
+                         if language_for(user.country) == "de"
+                         else "public sector")
+        sector_passes = 2 if public_only else 1
+        total_fetches = (len(selected) * len(boards) * sector_passes
+                         + len(industry_keys))
+
         for profile_name, profile in selected.items():
+            keyword_sets = [profile["keywords"]]
+            if public_only:
+                keyword_sets.append(
+                    [f"{kw} {sector_suffix}" for kw in profile["keywords"]]
+                )
             for board in boards:
                 fetch = BOARDS[board]
-                log.info("scraping %s for profile '%s' ...", board,
-                         profile_name)
-                try:
-                    found = fetch(session, settings.location,
-                                  profile["keywords"], settings.max_jobs)
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("board %s failed: %s", board, exc)
-                    found = []
-                _tick(total_fetches)
-                if not found:
-                    log.info("  no results from %s (possibly bot-protected)",
-                             board)
-                for job in found:
-                    job.track = profile["track"]  # tentative, classifier may override
-                    jobs.append(job)
+                for kw_set in keyword_sets:
+                    log.info("scraping %s for profile '%s' ...", board,
+                             profile_name)
+                    try:
+                        found = fetch(session, settings.location,
+                                      kw_set, settings.max_jobs)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("board %s failed: %s", board, exc)
+                        found = []
+                    _tick(total_fetches)
+                    if not found:
+                        log.info("  no results from %s (possibly bot-protected)",
+                                 board)
+                    for job in found:
+                        job.track = profile["track"]
+                        jobs.append(job)
 
-        # Industry portals: fetched ONLY when the requested positions belong
-        # to that industry (gated during setup, stored in profile.industries).
         if industry_keys:
             from .wizard import vocabulary_for
             tracks_by_title = {
@@ -219,7 +293,19 @@ def collect_jobs(settings: Settings, boards: list[str],
                         job.track = tracks_by_title.get(job.title, "")
                     jobs.append(job)
 
-    # global dedupe by url
+    if public_only:
+        public_kept: list[JobPosting] = []
+        dropped_private = 0
+        for job in jobs:
+            if classify_employer_sector(job) is False:
+                dropped_private += 1
+                continue
+            public_kept.append(job)
+        if dropped_private:
+            log.info("  filtered out %d private-sector posting(s)",
+                     dropped_private)
+        jobs = public_kept
+
     seen_urls = set()
     unique = []
     for job in jobs:
@@ -236,18 +322,21 @@ def run(settings: Settings, boards: list[str], include_seen: bool,
     ensure_dirs()
     seen = SeenStore(STATE_FILE)
     progress = ApplicationProgress()
-    # The LLM client prints a quota bar (e.g. "openrouter: [####----] 54/50
-    # (EXHAUSTED)  resets in 3h 12m") through the progress display after each
-    # chat() call, so quota changes are visible during long runs.
     llm = (LLMClient(settings.llm, on_usage=progress.line)
            if settings.llm.configured else None)
     if llm is None:
         log.warning("No LLM configured -> using template fallback letters. "
                     "Set EMPLOYIM_API_KEY (see README) for tailored letters.")
 
-    # Learn cover-letter style from past applications if not yet done
     if llm is not None:
-        learn_style(llm)
+        try:
+            learn_style(llm)
+        except LLMQuotaExhaustedError as exc:
+            if _prompt_api_exhausted(str(exc), llm, progress):
+                llm = None
+            else:
+                progress.line("Stopped before scraping.")
+                return 0
 
     progress.begin("profile")
     progress.advance()
@@ -269,10 +358,23 @@ def run(settings: Settings, boards: list[str], include_seen: bool,
         for done, job in enumerate(candidates, start=1):
             progress.update((done - 1) / total if total else 1.0,
                             note=f"{done}/{total}")
-            seen.add(job.job_id)
 
-            track = classify(job, llm) or (job.track if job.title else None)
+            try:
+                classified = classify(job, llm)
+            except LLMQuotaExhaustedError as exc:
+                if _prompt_api_exhausted(str(exc), llm, progress):
+                    llm = None
+                    classified = classify(job, None)
+                else:
+                    seen.save()
+                    progress.clear()
+                    print(f"Stopped. {prepared} application(s) prepared in {FALLBACK_DIR}.")
+                    return prepared
+
+            track = (classified if classified is not None
+                     else (job.track if job.title else None))
             if track not in ("technical", "service"):
+                seen.add(job.job_id)
                 log.info("rejecting: %s (%s)", job.title, job.company)
                 continue
             log.info("MATCH [%s]: %s @ %s", track, job.title, job.company)
@@ -282,10 +384,20 @@ def run(settings: Settings, boards: list[str], include_seen: bool,
                     letter = generate_cover_letter(job, track, llm)
                 else:
                     letter = fallback_letter(job, track)
+            except LLMQuotaExhaustedError as exc:
+                if _prompt_api_exhausted(str(exc), llm, progress):
+                    llm = None
+                    letter = fallback_letter(job, track)
+                else:
+                    seen.save()
+                    progress.clear()
+                    print(f"Stopped. {prepared} application(s) prepared in {FALLBACK_DIR}.")
+                    return prepared
             except LLMError as exc:
                 log.error("letter generation failed (%s), using fallback", exc)
                 letter = fallback_letter(job, track)
 
+            seen.add(job.job_id)
             docx_path = build_docx(job, track, letter)
             folder = prepare_application_folder(job, track, docx_path)
             prepared += 1
@@ -339,13 +451,19 @@ def main(argv=None) -> int:
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
+    ensure_environment()
+    _import_runtime(raise_on_error=True)
+
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s %(message)s",
     )
 
-    # Interactive setup: runs on first start, or when --setup is given.
     profile = run_setup(force=args.setup)
+    if (profile.environment_type == ENV_VENV
+            and not is_project_venv_active(ROOT)
+            and not os.environ.get("EMPLOYIM_VENV_ACTIVE")):
+        ensure_environment(profile=profile)
     set_profile(profile)
     if not profile.is_complete():
         print("Profile is incomplete - please finish the setup (python -m apply_bot.main --setup).")
@@ -381,7 +499,15 @@ def main(argv=None) -> int:
             jobs = collect_jobs(settings, boards, profiles)
             llm = LLMClient(settings.llm) if settings.llm.configured else None
             for job in jobs:
-                track = classify(job, llm) or job.track
+                try:
+                    classified = classify(job, llm)
+                except LLMQuotaExhaustedError as exc:
+                    if _prompt_api_exhausted(str(exc), llm):
+                        llm = None
+                        classified = classify(job, None)
+                    else:
+                        return 0
+                track = classified if classified is not None else job.track
                 print(f"[{track or 'reject':>9}] {job.title} @ {job.company} "
                       f"({job.source}) {job.url}")
             return 0

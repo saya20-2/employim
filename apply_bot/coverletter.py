@@ -92,7 +92,7 @@ SYSTEM_SERVICE = """Du schreibst Anschreiben fuer deutsche Bewerbungen im Stil d
 
 Zielposition: Service / Einzelhandel / Gastronomie / Lager
 (z.B. Servicekraft, Verkaeufer, Kellner, Aushilfe).
-Beton: Zuerlaessigkeit, Freundlichkeit, Einsatzbereitschaft, Kundenkontakt,
+Beton: Zuverlaessigkeit, Freundlichkeit, Einsatzbereitschaft, Kundenkontakt,
 schnelle Auffassungsgabe, flexible Verfuegbarkeit.
 Ein technischer Hintergrund darf kurz als Bonus erwaehnt werden, das Schreiben
 soll aber eindeutig service-orientiert klingen.
@@ -159,7 +159,7 @@ def build_salutation(company: str) -> str:
 
 def closing_line() -> str:
     if _lang() == "de":
-        return "Mit freundlichen Gr\u00fc\u00dflen"
+        return "Mit freundlichen Gr\u00fc\u00dfen"
     return "Yours sincerely,"
 
 

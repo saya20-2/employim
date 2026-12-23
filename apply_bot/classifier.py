@@ -2,7 +2,9 @@
 
 The two tracks map to the two CVs configured in the user profile. A fast
 keyword pre-filter runs first; unclear postings are handed to the LLM.
-The classifier prompts follow the language of the configured country.
+When the profile restricts searches to the public sector ("Oeffentlicher
+Dienst"), private companies are rejected deterministically where clear and
+by the LLM otherwise.
 """
 from __future__ import annotations
 
@@ -11,8 +13,9 @@ import logging
 import re
 from typing import Optional
 
-from .llm import LLMClient, LLMError
+from .llm import LLMClient, LLMError, LLMQuotaExhaustedError
 from .markets import language_for
+from .public_sector import SECTOR_PUBLIC, classify_employer_sector
 from .scraper.base import JobPosting, TRACK_SERVICE, TRACK_TECHNICAL, prefilter
 
 log = logging.getLogger(__name__)
@@ -167,17 +170,45 @@ Reject (return "reject") if:
 Answer with JSON ONLY: {{"track": "technical" | "service" | "reject", "reason": "<short reason>"}}"""
 
 
+def _public_sector_rule() -> str:
+    from .config import get_profile
+    if get_profile().sector != SECTOR_PUBLIC:
+        return ""
+    if _lang() == "en":
+        return (
+            "\n\nEMPLOYER REQUIREMENT (Public sector only): "
+            "Accept ONLY jobs where the employer itself is in the public sector "
+            "(government, federal/state/municipal agency, public authority, "
+            "public university/school, public hospital, state-owned utility). "
+            "Return \"reject\" for ALL private companies (including private IT "
+            "consultancies/contractors working for public-sector clients and "
+            "private staffing/temp agencies)."
+        )
+    return (
+        "\n\nARBEITGEBER-VORGABE (Nur Oeffentlicher Dienst): "
+        "Akzeptiere AUSSCHLIESSLICH Stellen direkt im oeffentlichen Dienst "
+        "(Bund, Laender, Kommunen, Staedte, Gemeinden, Landkreise, Behoerden, "
+        "Aemter, Ministerien, Gerichte, Polizei, Feuerwehr, oeffentliche "
+        "Hochschulen/Schulen, Unikliniken, KdOeR/AoER, Stadtwerke/kommunale "
+        "Betriebe). Gib \"reject\" zurueck fuer ALLE privaten Unternehmen "
+        "(auch private Berater/IT-Dienstleister mit Projekten fuer den "
+        "oeffentlichen Dienst sowie private Zeitarbeitsfirmen/Personalvermittler)."
+    )
+
+
 def _classifier_system() -> str:
     from .config import get_profile
     mode = _training_mode()
     if mode == "duales_studium":
-        return _classifier_system_de_duales_studium()
-    if mode == "ausbildung":
-        return _classifier_system_de_ausbildung(
+        base = _classifier_system_de_duales_studium()
+    elif mode == "ausbildung":
+        base = _classifier_system_de_ausbildung(
             include_ds=get_profile().ausbildung_include_duales_studium)
-    if _lang() == "en":
-        return _classifier_system_en()
-    return _classifier_system_de()
+    elif _lang() == "en":
+        base = _classifier_system_en()
+    else:
+        base = _classifier_system_de()
+    return base + _public_sector_rule()
 
 
 def _classify_user_message(job: JobPosting) -> str:
@@ -199,10 +230,27 @@ def _classify_user_message(job: JobPosting) -> str:
 
 
 def classify(job: JobPosting, llm: Optional[LLMClient] = None) -> Optional[str]:
+    from .config import get_profile
+    public_only = get_profile().sector == SECTOR_PUBLIC
+    sector_match = classify_employer_sector(job) if public_only else None
+
+    if public_only and sector_match is False:
+        log.info("rejecting private company: %s (%s)", job.title, job.company)
+        return "reject"
+
     quick = prefilter(job)
-    if quick is not None:
+    if quick == "reject":
+        return "reject"
+    # In public-only mode, only short-circuit if the employer is already
+    # confirmed public sector; otherwise let the LLM verify the employer.
+    if quick is not None and (not public_only or sector_match is True):
         return quick
+
     if llm is None:
+        if public_only and sector_match is not True:
+            log.info("rejecting unverified employer in public-only mode: %s (%s)",
+                     job.title, job.company)
+            return "reject"
         return None
 
     user = _classify_user_message(job)
@@ -222,6 +270,12 @@ def classify(job: JobPosting, llm: Optional[LLMClient] = None) -> Optional[str]:
             log.info("LLM classified %s as %s (%s)", job.title, track,
                      data.get("reason", ""))
             return track
+        log.info("LLM rejected %s (%s)", job.title, data.get("reason", ""))
+        return "reject"
+    except LLMQuotaExhaustedError:
+        raise
     except (LLMError, json.JSONDecodeError) as exc:
         log.warning("classification failed for %s: %s", job.title, exc)
+    if public_only and sector_match is not True:
+        return "reject"
     return None

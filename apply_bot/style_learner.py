@@ -16,7 +16,7 @@ from typing import Optional
 from docx import Document
 
 from .config import BEWERBUNGEN_DIR, get_profile
-from .llm import LLMClient, LLMError
+from .llm import LLMClient, LLMError, LLMQuotaExhaustedError
 
 log = logging.getLogger(__name__)
 
@@ -144,6 +144,8 @@ def learn_style(llm: Optional[LLMClient] = None, *, force: bool = False) -> bool
         log.info("Cover-letter style learned and saved (%d chars)", len(profile.coverletter_prompt))
         return True
 
+    except LLMQuotaExhaustedError:
+        raise
     except LLMError as exc:
         log.warning("Style learning LLM call failed: %s", exc)
         return False

@@ -199,10 +199,10 @@ INDUSTRIES: Dict[str, Industry] = {
     ),
     "government": Industry(
         key="government",
-        label="Public sector & government (ReliefWeb)",
+        label="Public administration & NGOs (ReliefWeb)",
         keywords=(
-            "verwaltung", "beamte", "oeffentliche", "public sector",
-            "government", "municipal", "civic", "policy", "public administration",
+            "verwaltung", "beamte", "oeffentliche verwaltung",
+            "municipal", "civic", "policy", "public administration",
         ),
         board="reliefweb",
     ),

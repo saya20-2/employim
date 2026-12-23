@@ -21,6 +21,10 @@ TRACK_SERVICE = "service"
 
 @dataclass
 class UserProfile:
+    # --- environment -------------------------------------------------------
+    environment_type: str = ""
+    # "venv" | "system" (empty = not yet configured)
+
     # --- identity ----------------------------------------------------------
     name: str = ""
     street: str = ""
@@ -33,6 +37,7 @@ class UserProfile:
 
     # --- search ------------------------------------------------------------
     country: str = ""                                   # see apply_bot/markets.py
+    sector: str = "all"                                 # "all" | "public"
     expertise_level: str = "qualified"                  # "qualified" | "ausbildung" | "duales_studium"
     positions: List[str] = field(default_factory=list)   # desired job titles, free text
     industries: List[str] = field(default_factory=list)  # e.g. ["aviation"] - gates industry portals

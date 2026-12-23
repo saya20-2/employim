@@ -98,10 +98,16 @@ class ApplicationProgress:
         done += weight * self._fraction
         return done / _TOTAL_WEIGHT
 
+    def clear(self) -> None:
+        """Clear the progress bar line (e.g. before prompting the user)."""
+        self._clear()
+
     def _clear(self) -> None:
-        if self.enabled and self._last_len:
-            sys.stdout.write("\r" + " " * self._last_len + "\r")
-            sys.stdout.flush()
+        if not self.enabled or self._last_len <= 0:
+            return
+        sys.stdout.write("\r" + " " * self._last_len + "\r")
+        sys.stdout.flush()
+        self._last_len = 0
 
     def _render(self, line_end: bool = False) -> None:
         if not self.enabled:
@@ -119,4 +125,4 @@ class ApplicationProgress:
         sys.stdout.write(text)
         sys.stdout.write("\n" if line_end else "\r")
         sys.stdout.flush()
-        self._last_len = len(text)
+        self._last_len = 0 if line_end else len(text)

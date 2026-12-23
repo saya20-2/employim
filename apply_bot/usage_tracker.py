@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import requests
@@ -34,6 +34,7 @@ class UsageSnapshot:
     remaining: int = 0
     reset_seconds: Optional[float] = None  # seconds until reset (None = unknown)
     last_error: bool = False               # True if this was a 429/error response
+    updated_at: float = field(default_factory=time.monotonic)
 
     @property
     def fraction_used(self) -> float:
@@ -44,6 +45,19 @@ class UsageSnapshot:
     @property
     def exhausted(self) -> bool:
         return self.limit > 0 and self.remaining <= 0
+
+    def remaining_reset_seconds(self, now: Optional[float] = None) -> Optional[float]:
+        if self.reset_seconds is None:
+            return None
+        now = time.monotonic() if now is None else now
+        return max(0.0, self.reset_seconds - (now - self.updated_at))
+
+    def is_hard_exhausted(self, now: Optional[float] = None) -> bool:
+        """True when daily/credit quota is exhausted (not just a <=60s RPM window)."""
+        if not self.exhausted:
+            return False
+        rem = self.remaining_reset_seconds(now)
+        return rem is None or rem > 60
 
 
 def format_reset_time(seconds: Optional[float]) -> str:
@@ -122,6 +136,20 @@ class UsageTracker:
         if _provider_from_url(base_url) == "gemini":
             self._record_gemini(body, status_code)
 
+    def record_success(self, base_url: str, headers: dict) -> None:
+        """Increment OpenRouter daily counter on 200 when no daily header was sent."""
+        provider = _provider_from_url(base_url)
+        if provider != "openrouter":
+            return
+        if (headers.get("X-RateLimit-Limit") or headers.get("x-ratelimit-limit")):
+            return
+        snap = self._snapshots.get("openrouter")
+        if snap is not None and snap.limit > 0 and snap.remaining > 0:
+            snap.used = min(snap.limit, snap.used + 1)
+            snap.remaining = max(0, snap.limit - snap.used)
+            snap.last_error = False
+            snap.updated_at = time.monotonic()
+
     def record_openrouter_key(self, key_data: dict) -> None:
         """Record usage from OpenRouter's /api/v1/key endpoint."""
         free = key_data.get("free_model_daily_requests")
@@ -132,6 +160,7 @@ class UsageTracker:
         snap.used = int(free.get("used", 0))
         snap.limit = int(free.get("limit", 0))
         snap.remaining = int(free.get("remaining", 0))
+        snap.updated_at = time.monotonic()
 
     def _record_openrouter(self, headers: dict, status_code: int) -> None:
         limit = headers.get("X-RateLimit-Limit") or headers.get("x-ratelimit-limit")
@@ -142,26 +171,41 @@ class UsageTracker:
         snap = self._snapshots.setdefault("openrouter",
                                           UsageSnapshot(provider="openrouter"))
 
+        reset_secs: Optional[float] = None
+        if reset is not None:
+            try:
+                raw_reset = int(reset)
+                reset_epoch = raw_reset / 1000.0 if raw_reset > 1_000_000_000_000 else float(raw_reset)
+                reset_secs = max(0.0, reset_epoch - time.time())
+                snap.reset_seconds = reset_secs
+            except (ValueError, TypeError):
+                pass
+
+        parsed_limit: Optional[int] = None
         if limit is not None:
             try:
-                snap.limit = int(limit)
+                parsed_limit = int(limit)
             except (ValueError, TypeError):
                 pass
-        if remaining is not None:
-            try:
-                snap.remaining = int(remaining)
-                snap.used = snap.limit - snap.remaining
-            except (ValueError, TypeError):
-                pass
-        if reset is not None:
-            # OpenRouter sends epoch milliseconds
-            try:
-                reset_epoch = int(reset) / 1000.0
-                snap.reset_seconds = max(0, reset_epoch - time.time())
-            except (ValueError, TypeError):
-                pass
+
+        # Don't let a short per-minute RPM header (e.g. 20 RPM resetting in <=60s)
+        # clobber the larger daily quota tracked from /api/v1/key (e.g. 20/50).
+        is_short_rpm = (
+            reset_secs is not None and reset_secs <= 60
+            and parsed_limit is not None and snap.limit > parsed_limit
+        )
+        if not is_short_rpm:
+            if parsed_limit is not None:
+                snap.limit = parsed_limit
+            if remaining is not None:
+                try:
+                    snap.remaining = int(remaining)
+                    snap.used = max(0, snap.limit - snap.remaining)
+                except (ValueError, TypeError):
+                    pass
         if status_code == 429:
             snap.last_error = True
+        snap.updated_at = time.monotonic()
 
     def _record_groq(self, headers: dict, status_code: int) -> None:
         limit = headers.get("x-ratelimit-limit-requests")
@@ -182,7 +226,7 @@ class UsageTracker:
         if remaining is not None:
             try:
                 snap.remaining = int(remaining)
-                snap.used = snap.limit - snap.remaining
+                snap.used = max(0, snap.limit - snap.remaining)
             except (ValueError, TypeError):
                 pass
         if reset_dur:
@@ -194,14 +238,12 @@ class UsageTracker:
                 pass
         if status_code == 429:
             snap.last_error = True
+        snap.updated_at = time.monotonic()
 
     def _record_gemini(self, body: str, status_code: int) -> None:
         """Parse Gemini's 429 error body for limit info."""
-        # Look for "limit: N" in the error message
         limit_match = re.search(r"limit:\s*(\d+)", body)
-        # Look for "Please retry in Xh Ym Zs" or similar
         retry_match = re.search(r"retry in\s+([\dhms.]+)", body)
-        # Look for "Used N" or request count info
         used_match = re.search(r"[Rr]equest[s]?.*?(\d+)\s*(?:of|/)\s*(\d+)", body)
         if not (limit_match or retry_match or used_match):
             return
@@ -219,11 +261,11 @@ class UsageTracker:
             snap.limit = int(used_match.group(2))
             snap.remaining = snap.limit - snap.used
 
-        # If we got a limit but no used count, mark as exhausted (429 implies it)
         if snap.limit > 0 and snap.remaining == 0:
             snap.used = snap.limit
         if status_code == 429:
             snap.last_error = True
+        snap.updated_at = time.monotonic()
 
 
 def _provider_from_url(base_url: str) -> str:
@@ -245,28 +287,20 @@ def _provider_from_url(base_url: str) -> str:
 
 
 def _parse_duration(text: str) -> Optional[float]:
-    """Parse various duration formats into seconds.
-
-    Handles:
-      - "24h0m0s" (Go duration format)
-      - "13h37m57.605904702s" (Gemini format)
-      - "864" (plain seconds from retry-after)
-      - "3600s", "60m", "24h"
-    """
+    """Parse various duration formats into seconds."""
     text = text.strip()
-    # Plain number (seconds)
     try:
         return float(text)
     except ValueError:
         pass
 
-    # Go-style duration: "24h0m0s", "13h37m57.6s"
     total = 0.0
-    # Longer units first so "ms" is not misread as "m" followed by "s".
-    for match in re.finditer(r"([\d.]+)(ms|us|ns|h|m|s)", text):
+    for match in re.finditer(r"([\d.]+)(ms|us|ns|d|h|m|s)", text):
         val = float(match.group(1))
         unit = match.group(2)
-        if unit == "h":
+        if unit == "d":
+            total += val * 86400
+        elif unit == "h":
             total += val * 3600
         elif unit == "m":
             total += val * 60
