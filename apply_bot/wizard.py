@@ -546,12 +546,29 @@ def _ask_location(profile: UserProfile, country_def: Country) -> None:
     print("\nWhere do you live / where should the jobs be?")
     hint = country_def.postal_hint or "optional"
     while True:
-        plz = _ask(f"ZIP / postal code ({hint}, or press Enter to skip)")
-        if plz and not is_valid_postal(country_def.key, plz):
-            print(f"  That does not look like a valid postal code "
-                  f"({country_def.label}: {hint}) - or leave it empty.")
-            continue
+        raw = _ask(
+            f"ZIP / postal code ({hint}) or city/town (or press Enter to skip)",
+            allow_empty=True,
+        )
+        plz = ""
         city = ""
+        if not raw:
+            city = _ask("City / town")
+        elif (country_def.postal_pattern
+              and is_valid_postal(country_def.key, raw)):
+            plz = raw
+        elif not country_def.postal_pattern and any(ch.isdigit() for ch in raw):
+            plz = raw
+        elif any(ch.isdigit() for ch in raw):
+            print(f"  That does not look like a valid postal code "
+                  f"({country_def.label}: {hint}) - or enter a city/town name.")
+            continue
+        elif re.search(r"[^\W\d_]", raw):
+            city = raw
+        else:
+            print("  Please enter a valid postal code or city/town name.")
+            continue
+
         if plz:
             city = city_for_postal(country_def.key, plz) or ""
             if city:
@@ -559,11 +576,7 @@ def _ask_location(profile: UserProfile, country_def: Country) -> None:
             else:
                 city = _ask("City (lookup failed - or press Enter to skip)",
                             allow_empty=True)
-        else:
-            city = _ask("City")
-            if not city:
-                print("  Please enter a city name.")
-                continue
+
         profile.postal_code = plz
         profile.city = city
         profile.location = profile.location_display()
