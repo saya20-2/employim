@@ -13,6 +13,7 @@ import venv
 from pathlib import Path
 from typing import Optional
 
+from .i18n import t
 from .user_profile import PROFILE_FILE, ROOT, UserProfile
 
 ENV_VENV = "venv"
@@ -38,20 +39,18 @@ def _venv_python(root: Path = ROOT) -> Path:
 def prompt_environment_type(current: str = "") -> str:
     """Ask the user whether to run in a local .venv or the system Python."""
     default = current if current in (ENV_VENV, ENV_SYSTEM) else ENV_VENV
-    print("\nWhich Python environment should employim use?")
-    print("  1. Project virtual environment (.venv) [recommended]")
-    print("  2. System / active Python environment")
+    print(t("env.question"))
+    print(t("env.opt_venv"))
+    print(t("env.opt_system"))
     while True:
-        raw = input(
-            f"Environment (1/2 or venv/system) [{default}]: "
-        ).strip().lower()
+        raw = input(t("env.prompt", default=default)).strip().lower()
         if not raw:
             return default
         if raw in ("1", "venv", "v"):
             return ENV_VENV
         if raw in ("2", "system", "sys", "s"):
             return ENV_SYSTEM
-        print("  Please enter 'venv' (1) or 'system' (2).")
+        print(t("env.invalid"))
 
 
 def _configured_env_type(profile: Optional[UserProfile]) -> str:
@@ -78,11 +77,11 @@ def ensure_environment(profile: Optional[UserProfile] = None,
     venv_dir = root / ".venv"
     py = _venv_python(root)
     if not py.exists():
-        print(f"Creating virtual environment in {venv_dir} ...")
+        print(t("env.creating_venv", venv_dir=venv_dir))
         venv.create(venv_dir, with_pip=True)
         req = root / "requirements.txt"
         if req.is_file():
-            print("Installing dependencies from requirements.txt ...")
+            print(t("env.installing_deps"))
             subprocess.check_call(
                 [str(py), "-m", "pip", "install", "-r", str(req)]
             )

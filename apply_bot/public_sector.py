@@ -11,6 +11,7 @@ import re
 from difflib import SequenceMatcher
 from typing import Optional, Tuple
 
+from .i18n import get_language, t
 from .umlaute import fold
 
 SECTOR_ALL = "all"
@@ -27,7 +28,7 @@ SECTORS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
         "Public sector only / Oeffentlicher Dienst",
         (
             "public", "public sector", "public service", "civil service",
-            "government", "state", "municipal",
+            "government", "state", "municipal", "oeffentlich",
             "oeffentlicher dienst", "oeffentlichen dienst", "oeffentlicher",
             "oeffentliche verwaltung", "oeffentlicher sektor", "oed", "od",
             "staatsdienst", "behoerde", "behoerden", "kommunaler dienst",
@@ -38,11 +39,19 @@ SECTORS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
 _PUBLIC_TERM_ALIASES = SECTORS[1][2]
 
 
-def sector_label(sector: str) -> str:
-    for key, label, _aliases in SECTORS:
-        if key == sector:
-            return label
-    return SECTORS[0][1]
+def sector_label(sector: str, lang: Optional[str] = None) -> str:
+    lang = lang or get_language()
+    if sector == SECTOR_PUBLIC:
+        return (
+            "Nur Öffentlicher Dienst" if lang == "de"
+            else "Public sector only / Oeffentlicher Dienst"
+        )
+    if sector == SECTOR_ALL:
+        return (
+            "Alle Arbeitgeber (privat & öffentlich)" if lang == "de"
+            else "All employers (private & public)"
+        )
+    return t("sector.all")
 
 
 def _similarity(a: str, b: str) -> float:

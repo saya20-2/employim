@@ -15,18 +15,23 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import Dict, List, Optional
 
+from .i18n import get_language
+
+
 # ---------------------------------------------------------------------------
 # Countries
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Country:
     key: str                      # canonical id stored in the profile
-    label: str                    # shown in the wizard
+    label: str                    # shown in the wizard (EN)
     language: str                 # "de" | "en" - vocabulary + letter language
     aliases: tuple = ()           # alternative spellings accepted as input
     postal_pattern: str = ""      # regex for the ZIP/postal code ("" = free)
-    postal_hint: str = ""         # shown in the wizard
+    postal_hint: str = ""         # shown in the wizard (EN)
     boards: tuple = ()            # default job boards for this country
+    label_de: str = ""            # shown in the wizard (DE)
+    postal_hint_de: str = ""      # shown in the wizard (DE)
 
 
 COUNTRIES: Dict[str, Country] = {
@@ -35,43 +40,64 @@ COUNTRIES: Dict[str, Country] = {
         aliases=("de", "deutschland", "d"),
         postal_pattern=r"\d{5}", postal_hint="5 digits",
         boards=("linkedin", "stepstone", "arbeitnow", "arbeitsagentur"),
+        label_de="Deutschland", postal_hint_de="5 Ziffern",
     ),
     "austria": Country(
         key="austria", label="Austria / Oesterreich", language="de",
         aliases=("at", "oesterreich", "oe"),
         postal_pattern=r"\d{4}", postal_hint="4 digits",
         boards=("linkedin", "arbeitnow"),
+        label_de="Österreich", postal_hint_de="4 Ziffern",
     ),
     "switzerland": Country(
         key="switzerland", label="Switzerland / Schweiz", language="de",
         aliases=("ch", "schweiz", "suisse", "sv"),
         postal_pattern=r"\d{4}", postal_hint="4 digits",
         boards=("linkedin", "arbeitnow"),
+        label_de="Schweiz", postal_hint_de="4 Ziffern",
     ),
     "usa": Country(
         key="usa", label="USA / United States", language="en",
         aliases=("us", "united states", "america"),
         postal_pattern=r"\d{5}(-\d{4})?", postal_hint="5-digit ZIP",
         boards=("linkedin",),
+        label_de="USA / Vereinigte Staaten", postal_hint_de="5-stellige PLZ",
     ),
     "uk": Country(
         key="uk", label="United Kingdom", language="en",
-        aliases=("united kingdom", "england", "grobritannien", "gb"),
+        aliases=("united kingdom", "england", "grobritannien", "gb",
+                 "vereinigtes koenigreich"),
         postal_pattern=r"[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}",
         postal_hint="e.g. SW1A 1AA",
         boards=("linkedin",),
+        label_de="Vereinigtes Königreich", postal_hint_de="z.B. SW1A 1AA",
     ),
     "international": Country(
         key="international", label="International / remote", language="en",
-        aliases=("worldwide", "remote", "global", "all"),
+        aliases=("worldwide", "remote", "global", "all", "weltweit"),
         postal_pattern="", postal_hint="any (optional)",
         boards=("linkedin", "arbeitnow"),
+        label_de="International / Remote", postal_hint_de="beliebig (optional)",
     ),
 }
 
 
 def country(key: str) -> Country:
     return COUNTRIES.get(key, COUNTRIES["international"])
+
+
+def country_label(c: Country, lang: Optional[str] = None) -> str:
+    lang = lang or get_language()
+    if lang == "de" and c.label_de:
+        return c.label_de
+    return c.label
+
+
+def postal_hint_for(c: Country, lang: Optional[str] = None) -> str:
+    lang = lang or get_language()
+    if lang == "de" and c.postal_hint_de:
+        return c.postal_hint_de
+    return c.postal_hint
 
 
 def language_for(key: str) -> str:
@@ -90,8 +116,10 @@ def match_country(text: str) -> Optional[Country]:
         return None
     best, best_score = None, 0.0
     for c in COUNTRIES.values():
-        candidates = (c.key, c.label) + c.aliases
+        candidates = (c.key, c.label, c.label_de) + c.aliases
         for cand in candidates:
+            if not cand:
+                continue
             f = _fold(cand)
             score = 1.0 if f == t else SequenceMatcher(None, t, f).ratio()
             if f and (f in t or t in f) and min(len(t), len(f)) >= 3:
@@ -115,12 +143,14 @@ class Industry:
     keywords: tuple = ()
     board: str = ""               # board name in main.BOARDS_INDUSTRIES
     countries: tuple = ()         # empty = any country
+    label_de: str = ""
 
 
 INDUSTRIES: Dict[str, Industry] = {
     "aviation": Industry(
         key="aviation",
         label="Aviation (career.aero)",
+        label_de="Luftfahrt (career.aero)",
         keywords=(
             "pilot", "first officer", "cabin crew", "flight attendant",
             "aircraft", "avionics", "aviation", "flug", "flughafen",
@@ -132,6 +162,7 @@ INDUSTRIES: Dict[str, Industry] = {
     "it": Industry(
         key="it",
         label="IT & software (RemoteOK)",
+        label_de="IT & Software (RemoteOK)",
         keywords=(
             "it support", "it-techniker", "helpdesk", "help desk",
             "software", "developer", "devops", "informatik",
@@ -143,6 +174,7 @@ INDUSTRIES: Dict[str, Industry] = {
     "medical": Industry(
         key="medical",
         label="Medical & healthcare (Jobicy)",
+        label_de="Medizin & Gesundheit (Jobicy)",
         keywords=(
             "pflege", "krankenschwester", "arzthelfer", "medizin",
             "gesundheit", "nurse", "nursing", "medical", "physician",
@@ -153,6 +185,7 @@ INDUSTRIES: Dict[str, Industry] = {
     "accounting": Industry(
         key="accounting",
         label="Accounting & finance (Jobicy)",
+        label_de="Buchhaltung & Finanzen (Jobicy)",
         keywords=(
             "buchhaltung", "buchhalter", "controlling", "finanz",
             "steuer", "accounting", "accountant", "bookkeep", "finance",
@@ -163,6 +196,7 @@ INDUSTRIES: Dict[str, Industry] = {
     "sales": Industry(
         key="sales",
         label="Sales (Jobicy)",
+        label_de="Vertrieb / Sales (Jobicy)",
         keywords=(
             "vertrieb", "aussendienst", "handelsvertreter", "sales",
             "account executive", "business development", "key account",
@@ -172,6 +206,7 @@ INDUSTRIES: Dict[str, Industry] = {
     "engineering": Industry(
         key="engineering",
         label="Engineering (Jobicy)",
+        label_de="Ingenieurwesen (Jobicy)",
         keywords=(
             "ingenieur", "maschinenbau", "elektrotechnik", "construct",
             "engineer", "mechanical", "electrical", "civil",
@@ -181,6 +216,7 @@ INDUSTRIES: Dict[str, Industry] = {
     "education": Industry(
         key="education",
         label="Education (Jobicy)",
+        label_de="Bildung (Jobicy)",
         keywords=(
             "lehrer", "erzieher", "schule", "unterricht", "teacher",
             "tutor", "professor", "docent", "education",
@@ -190,6 +226,7 @@ INDUSTRIES: Dict[str, Industry] = {
     "media": Industry(
         key="media",
         label="Media & creative (Jobicy)",
+        label_de="Medien & Kreativ (Jobicy)",
         keywords=(
             "medien", "media", "journalist", "redaktion", "video",
             "content", "creative", "brand", "press", "multimedia",
@@ -200,6 +237,7 @@ INDUSTRIES: Dict[str, Industry] = {
     "government": Industry(
         key="government",
         label="Public administration & NGOs (ReliefWeb)",
+        label_de="Öffentliche Verwaltung & NGOs (ReliefWeb)",
         keywords=(
             "verwaltung", "beamte", "oeffentliche verwaltung",
             "municipal", "civic", "policy", "public administration",
@@ -207,6 +245,13 @@ INDUSTRIES: Dict[str, Industry] = {
         board="reliefweb",
     ),
 }
+
+
+def industry_label(ind: Industry, lang: Optional[str] = None) -> str:
+    lang = lang or get_language()
+    if lang == "de" and ind.label_de:
+        return ind.label_de
+    return ind.label
 
 
 def industries_for_positions(titles: List[str], industry_by_title: Dict[str, str],

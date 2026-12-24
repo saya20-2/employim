@@ -21,6 +21,10 @@ TRACK_SERVICE = "service"
 
 @dataclass
 class UserProfile:
+    # --- UI / script output language ---------------------------------------
+    language: str = "en"
+    # "en" | "de" (defaults to English)
+
     # --- environment -------------------------------------------------------
     environment_type: str = ""
     # "venv" | "system" (empty = not yet configured)
@@ -45,7 +49,9 @@ class UserProfile:
     # extra-industry keys ("aviation", "media") that the IHK portal has no
     # checkbox for (fetched as free-text keywords instead).
     ausbildung_berufsgruppen: List[str] = field(default_factory=list)
+    ausbildung_excluded_berufsgruppen: List[str] = field(default_factory=list)
     ausbildung_positions: List[str] = field(default_factory=list)      # concrete training occupations (Ausbildung mode)
+    ausbildung_excluded_positions: List[str] = field(default_factory=list)
     ausbildung_include_duales_studium: bool = False     # Ausbildung level: also accept Duales-Studium postings
     location: str = ""                                  # city name or postal code
     radius_km: int = 30
@@ -82,12 +88,17 @@ class UserProfile:
             try:
                 data = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
                 known = {f.name for f in fields(cls)}
-                return cls(**{k: v for k, v in data.items() if k in known})
+                profile = cls(**{k: v for k, v in data.items() if k in known})
+                if profile.language not in ("en", "de"):
+                    profile.language = "en"
+                return profile
             except (json.JSONDecodeError, TypeError, OSError):
                 pass
         return cls()
 
     def save(self) -> None:
+        if self.language not in ("en", "de"):
+            self.language = "en"
         PROFILE_FILE.write_text(
             json.dumps(asdict(self), ensure_ascii=False, indent=2),
             encoding="utf-8",

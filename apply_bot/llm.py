@@ -3,9 +3,9 @@ Gemini, Cerebras, Ollama) and plain-text endpoints like Pollinations.ai
 (no key, no signup)."""
 from __future__ import annotations
 
-import os
 import json
 import logging
+import os
 import re
 import time
 from typing import Callable, List, Optional
@@ -13,6 +13,7 @@ from typing import Callable, List, Optional
 import requests
 
 from .config import LLMConfig
+from .i18n import t
 from .usage_tracker import (UsageTracker, _provider_from_url,
                             fetch_openrouter_limits, render_usage_bar)
 
@@ -65,7 +66,7 @@ class LLMClient:
     def chat(self, messages: List[dict], *, temperature: float = 0.7,
              max_tokens: int = 1600, json_mode: bool = False) -> str:
         if not self.cfg.configured:
-            raise LLMError("LLM not configured (set EMPLOYIM_BASE_URL / EMPLOYIM_MODEL)")
+            raise LLMError(t("llm.not_configured"))
         self._maybe_fetch_openrouter_limits()
 
         endpoints = [cfg for cfg in [self.cfg] + self.cfg.fallbacks
@@ -95,7 +96,7 @@ class LLMClient:
                 if now >= deadline:
                     all_quota_exhausted = False
                     last_non_quota_err = last_non_quota_err or LLMError(
-                        f"no LLM answer within the {self.budget:.0f}s budget")
+                        t("llm.budget_exceeded", budget=self.budget))
                     last_err = last_non_quota_err
                     break
 
@@ -124,23 +125,20 @@ class LLMClient:
                     last_err = exc
                     self._exhausted_reasons[cfg.base_url] = str(exc)
                     if has_next:
-                        log.warning("LLM endpoint quota exhausted (%s) - trying fallback endpoint",
-                                    exc)
+                        log.warning(t("llm.quota_fallback", exc=exc))
                 except _TransientLLMError as exc:
                     all_quota_exhausted = False
                     last_non_quota_err = exc
                     last_err = exc
                     transient_candidates.append(cfg)
                     if has_next:
-                        log.warning("LLM endpoint failed (%s) - trying fallback endpoint",
-                                    exc)
+                        log.warning(t("llm.failed_fallback", exc=exc))
                 except LLMError as exc:
                     all_quota_exhausted = False
                     last_non_quota_err = exc
                     last_err = exc
                     if has_next:
-                        log.warning("LLM endpoint failed (%s) - trying fallback endpoint",
-                                    exc)
+                        log.warning(t("llm.failed_fallback", exc=exc))
 
             # --- Pass 2: retry transient failures if time remains ----------
             if transient_candidates and time.monotonic() < deadline:
@@ -157,6 +155,17 @@ class LLMClient:
                     self._sleep(wait_s, deadline)
                     if time.monotonic() >= deadline:
                         break
+
+                    provider = _provider_from_url(cfg.base_url)
+                    snap = self.usage.get(provider) if provider else None
+                    if snap is not None and snap.is_hard_exhausted():
+                        reason = self._exhausted_reasons.get(cfg.base_url) or (
+                            f"{snap.provider} quota exhausted ({snap.used}/{snap.limit})"
+                        )
+                        last_quota_err = LLMQuotaExhaustedError(reason)
+                        last_err = last_quota_err
+                        continue
+
                     has_next = idx + 1 < len(transient_candidates)
                     try:
                         return self._call_endpoint(
@@ -165,248 +174,224 @@ class LLMClient:
                             deadline=deadline, has_next=has_next,
                         )
                     except LLMQuotaExhaustedError as exc:
+                        all_quota_exhausted = True
                         last_quota_err = exc
                         last_err = exc
                         self._exhausted_reasons[cfg.base_url] = str(exc)
-                    except LLMError as exc:
+                        log.warning(t("llm.quota_fallback", exc=exc))
+                    except (_TransientLLMError, LLMError) as exc:
+                        all_quota_exhausted = False
                         last_non_quota_err = exc
                         last_err = exc
+                        if has_next:
+                            log.warning(t("llm.failed_fallback", exc=exc))
 
             if all_quota_exhausted and last_quota_err is not None:
                 self.quota_exhausted = True
                 self.quota_exhausted_reason = str(last_quota_err)
                 raise last_quota_err
-            raise (last_non_quota_err or last_err)  # type: ignore[misc]
+
+            if last_non_quota_err is not None:
+                raise last_non_quota_err
+
+            if last_err is not None:
+                raise last_err
+
+            raise LLMError(t("llm.no_endpoints_available"))
         finally:
-            self._report_usage()
+            if self.on_usage is not None:
+                usage_text = self.render_usage()
+                if usage_text and usage_text != self._last_usage_text:
+                    self._last_usage_text = usage_text
+                    self.on_usage(usage_text)
 
-    def _call_endpoint(self, cfg: LLMConfig, messages: List[dict], *,
-                       temperature: float, max_tokens: int,
-                       json_mode: bool, deadline: float,
-                       has_next: bool) -> str:
-        if cfg.plain_text:
-            return self._chat_plain(cfg, messages, temperature=temperature,
-                                    deadline=deadline, has_next=has_next)
-        return self._chat_openai(cfg, messages, temperature=temperature,
-                                 max_tokens=max_tokens, json_mode=json_mode,
-                                 deadline=deadline, has_next=has_next)
+    def render_usage(self) -> str:
+        if not self.usage.snapshots:
+            return ""
+        return render_usage_bar(self.usage.snapshots)
 
-    def _sleep(self, seconds: float, deadline: float) -> None:
-        """Sleep, but never longer than the remaining budget."""
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            time.sleep(min(seconds, remaining))
-
-    # -- usage tracking --------------------------------------------------------
     def _maybe_fetch_openrouter_limits(self) -> None:
         if self._openrouter_key_fetched:
             return
+        self._openrouter_key_fetched = True
         for cfg in [self.cfg] + self.cfg.fallbacks:
-            if "openrouter" in cfg.base_url.lower() and cfg.api_key:
-                self._openrouter_key_fetched = True
-                key_data = fetch_openrouter_limits(cfg.api_key)
-                if key_data:
-                    self.usage.record_openrouter_key(key_data)
-                return
+            if (cfg.configured
+                    and _provider_from_url(cfg.base_url) == "openrouter"
+                    and cfg.api_key):
+                data = fetch_openrouter_limits(cfg.api_key)
+                if data:
+                    self.usage.record_openrouter_key(data)
+                break
 
-    def _report_usage(self) -> None:
-        if self.on_usage is None:
-            return
-        text = render_usage_bar(self.usage.snapshots)
-        if not text or text == self._last_usage_text:
-            return
-        self._last_usage_text = text
-        try:
-            self.on_usage(text)
-        except Exception:  # noqa: BLE001
-            log.debug("usage bar display failed", exc_info=True)
+    @staticmethod
+    def _sleep(seconds: float, deadline: float) -> None:
+        remaining = deadline - time.monotonic()
+        delay = min(seconds, remaining)
+        if delay > 0:
+            time.sleep(delay)
 
-    # -- OpenAI-compatible ---------------------------------------------------
-    def _is_hard_quota_exhausted(self, base_url: str, hint: str) -> bool:
-        if _HARD_QUOTA_RE.search(hint):
-            return True
-        snap = self.usage.get(_provider_from_url(base_url))
-        if snap is not None and snap.is_hard_exhausted():
-            return True
-        return False
-
-    def _chat_openai(self, cfg: LLMConfig, messages, *, temperature,
-                     max_tokens, json_mode, deadline: float,
-                     has_next: bool) -> str:
-        url = cfg.base_url.rstrip("/") + "/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if cfg.api_key:
-            headers["Authorization"] = f"Bearer {cfg.api_key}"
-        payload = {
-            "model": cfg.model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-        if "openrouter.ai" in cfg.base_url:
-            payload["reasoning"] = {"enabled": False}
-            max_tokens = max(max_tokens, 512)
-            payload["max_tokens"] = max_tokens
-        if "groq.com" in cfg.base_url:
-            payload["reasoning_effort"] = "low"
-            max_tokens = max(max_tokens, 512)
-            payload["max_tokens"] = max_tokens
-
-        # Fail over quickly when fallback endpoints exist; retry more when alone.
-        max_attempts = 2 if has_next else (self.retries + 1)
-        last_err: Optional[Exception] = None
-        stripped_json_mode = False
+    def _call_endpoint(
+        self,
+        cfg: LLMConfig,
+        messages: List[dict],
+        *,
+        temperature: float,
+        max_tokens: int,
+        json_mode: bool,
+        deadline: float,
+        has_next: bool,
+    ) -> str:
+        provider = _provider_from_url(cfg.base_url)
+        max_attempts = 1 if has_next else max(1, self.retries)
+        last_err: Optional[LLMError] = None
+        use_json_format = json_mode
 
         for attempt in range(max_attempts):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise _TransientLLMError(
-                    f"no answer within endpoint budget "
-                    f"(last error: {last_err}) - giving up on this endpoint")
-            try:
-                resp = self.session.post(url, headers=headers,
-                                         data=json.dumps(payload),
-                                         timeout=min(self.timeout, remaining))
-                self.usage.record_from_headers(cfg.base_url, resp.headers,
-                                               resp.status_code)
-                if resp.status_code >= 400:
-                    self.usage.record_from_body(cfg.base_url, resp.text,
-                                                resp.status_code)
-                if resp.status_code == 402:
-                    hint = self._error_hint(resp)
-                    raise LLMQuotaExhaustedError(
-                        f"LLM credits exhausted (HTTP 402): {hint}"
-                    )
-                if resp.status_code == 400:
-                    if "response_format" in payload and not stripped_json_mode:
-                        payload.pop("response_format", None)
-                        stripped_json_mode = True
-                        continue
-                    hint = self._error_hint(resp)
-                    raise LLMError(f"LLM bad request (400): {hint}")
-                if resp.status_code in (401, 403):
-                    raise LLMError(
-                        f"LLM auth/credit failed ({resp.status_code}) - check "
-                        f"the API key and credits for this endpoint"
-                    )
-                if resp.status_code == 429:
-                    hint = self._error_hint(resp)
-                    if self._is_hard_quota_exhausted(cfg.base_url, hint):
-                        raise LLMQuotaExhaustedError(
-                            f"HTTP 429: {hint}")
-                    last_err = _TransientLLMError(
-                        f"HTTP 429 (rate limit): {hint}")
-                    if has_next:
-                        raise last_err
-                    self._sleep(min(3 * (attempt + 1), 15), deadline)
-                    continue
-                if resp.status_code == 503:
-                    hint = self._error_hint(resp)
-                    last_err = _TransientLLMError(f"HTTP 503: {hint}")
-                    self._sleep(1.0 if has_next else min(3 * (attempt + 1), 15),
-                                deadline)
-                    continue
-                resp.raise_for_status()
-                data = resp.json()
-                content = (data["choices"][0]["message"].get("content")
-                           or "").strip()
-                if not content:
-                    raise ValueError("empty completion")
-                self.usage.record_success(cfg.base_url, resp.headers)
-                return content
-            except (requests.RequestException, KeyError, ValueError, IndexError) as exc:
-                last_err = _TransientLLMError(f"LLM request failed: {exc}")
-                if attempt + 1 < max_attempts:
-                    self._sleep(1.0 if has_next else 1.5 * (attempt + 1),
-                                deadline)
-        if isinstance(last_err, LLMError):
-            raise last_err
-        raise _TransientLLMError(f"LLM request failed: {last_err}")
+                    t("llm.ep_budget_exceeded", err=last_err or "timeout")
+                )
 
-    @staticmethod
-    def _error_hint(resp) -> str:
-        """Best-effort short description of an error response body."""
-        try:
-            data = resp.json()
-        except ValueError:
-            return (resp.text or "").strip()[:200] or f"HTTP {resp.status_code}"
-        if isinstance(data, list) and data:
-            data = data[0]
-        if isinstance(data, dict):
-            err = data.get("error", data)
-            if isinstance(err, dict) and err.get("message"):
-                return str(err["message"]).strip()[:300]
-        return (resp.text or "").strip()[:300] or f"HTTP {resp.status_code}"
+            req_timeout = min(self.timeout, max(1.0, remaining))
+            headers = {"Content-Type": "application/json"}
 
-    # -- plain-text (Pollinations & friends) ---------------------------------
-    def _chat_plain(self, cfg: LLMConfig, messages, *, temperature,
-                    deadline: float, has_next: bool = False) -> str:
-        url = cfg.base_url.rstrip("/")
-        payload = {"messages": messages, "model": cfg.model}
-        flat = "\n".join(
-            f"{m['role']}: {m['content']}" for m in messages
-        )
-        get_url = url + "/" + requests.utils.quote(flat)
-        last_err: Optional[Exception] = None
-        attempts = 2 if has_next else 8
-        for attempt in range(attempts):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise _TransientLLMError(
-                    f"no answer within endpoint budget "
-                    f"(last error: {last_err}) - giving up on this endpoint")
-            use_get = attempt >= 3 and len(flat) < 1500
+            if cfg.plain_text:
+                url = cfg.base_url.rstrip("/") + "/"
+                payload = {
+                    "messages": messages,
+                    "model": cfg.model,
+                    "temperature": temperature,
+                }
+                if json_mode:
+                    payload["jsonMode"] = True
+            else:
+                url = f"{cfg.base_url.rstrip('/')}/chat/completions"
+                if cfg.api_key:
+                    headers["Authorization"] = f"Bearer {cfg.api_key}"
+                payload = {
+                    "model": cfg.model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                }
+                if use_json_format:
+                    payload["response_format"] = {"type": "json_object"}
+
             try:
-                if use_get:
-                    resp = self.session.get(get_url,
-                                            timeout=min(self.timeout, remaining))
-                else:
-                    resp = self.session.post(url, json=payload,
-                                             timeout=min(self.timeout, remaining))
-                if resp.status_code == 400:
-                    raise LLMError(
-                        "HTTP 400 - prompt too long or unsupported model; "
-                        "set a proper LLM preset (see README)"
-                    )
-                if resp.status_code == 402:
-                    raise LLMQuotaExhaustedError("HTTP 402")
-                if resp.status_code == 429:
-                    last_err = _TransientLLMError("HTTP 429 (rate limit)")
-                    if has_next:
-                        raise last_err
-                    self._sleep(min(8 * (attempt + 1), 30), deadline)
-                    continue
-                if resp.status_code in (408, 500, 502, 503, 504):
-                    last_err = _TransientLLMError(f"HTTP {resp.status_code}")
-                    self._sleep(1.5 if has_next else min(8 * (attempt + 1), 30),
-                                deadline)
-                    continue
-                resp.raise_for_status()
-                text = resp.text.strip()
-                if not text:
-                    raise _TransientLLMError("empty response")
-                if text.lower().startswith("rate limit"):
-                    last_err = _TransientLLMError(f"rate limit: {text[:120]}")
-                    if has_next:
-                        raise last_err
-                    self._sleep(min(5 * (attempt + 1), 30), deadline)
-                    continue
-                if text.lower().startswith("error"):
-                    raise _TransientLLMError(f"empty/error response: {text[:120]}")
-                return text
-            except _TransientLLMError as exc:
-                last_err = exc
-                if has_next and attempt + 1 >= attempts:
-                    raise
-                self._sleep(1.5 if has_next else min(5 * (attempt + 1), 30),
-                            deadline)
+                resp = self.session.post(
+                    url, headers=headers, json=payload, timeout=req_timeout
+                )
             except requests.RequestException as exc:
-                last_err = _TransientLLMError(f"LLM request failed: {exc}")
-                if attempt + 1 < attempts:
-                    self._sleep(1.5 if has_next else min(5 * (attempt + 1), 30),
-                                deadline)
-        if isinstance(last_err, LLMError):
-            raise last_err
-        raise _TransientLLMError(f"LLM request failed: {last_err}")
+                last_err = _TransientLLMError(t("llm.req_failed", exc=exc))
+                if attempt + 1 >= max_attempts or time.monotonic() >= deadline:
+                    raise last_err from exc
+                self._sleep(min(2.0 * (attempt + 1), 8.0), deadline)
+                continue
+
+            resp_headers = dict(resp.headers)
+            self.usage.record_from_headers(
+                cfg.base_url, resp_headers, resp.status_code
+            )
+            if resp.status_code >= 400:
+                self.usage.record_from_body(
+                    cfg.base_url, resp.text, resp.status_code
+                )
+
+            if resp.status_code == 200:
+                self.usage.record_success(cfg.base_url, resp_headers)
+                if cfg.plain_text:
+                    content = (resp.text or "").strip()
+                    if not content:
+                        last_err = _TransientLLMError(
+                            "Empty response from plain-text LLM"
+                        )
+                        if attempt + 1 >= max_attempts or time.monotonic() >= deadline:
+                            raise last_err
+                        self._sleep(2.0, deadline)
+                        continue
+                    return content
+                try:
+                    data = resp.json()
+                    content = data["choices"][0]["message"]["content"]
+                except (ValueError, KeyError, IndexError, TypeError) as exc:
+                    last_err = _TransientLLMError(
+                        f"Malformed LLM response: {exc}"
+                    )
+                    if attempt + 1 >= max_attempts or time.monotonic() >= deadline:
+                        raise last_err from exc
+                    self._sleep(2.0, deadline)
+                    continue
+                if not content or not isinstance(content, str):
+                    last_err = _TransientLLMError("Empty content in LLM response")
+                    if attempt + 1 >= max_attempts or time.monotonic() >= deadline:
+                        raise last_err
+                    self._sleep(2.0, deadline)
+                    continue
+                return content
+
+            hint = _error_hint(resp)
+
+            if resp.status_code == 402:
+                raise LLMQuotaExhaustedError(t("llm.credits_402", hint=hint))
+
+            if resp.status_code in (401, 403):
+                raise LLMQuotaExhaustedError(
+                    t("llm.auth_failed", code=resp.status_code)
+                )
+
+            if resp.status_code == 400:
+                if cfg.plain_text:
+                    raise LLMError(t("llm.plain_400"))
+                if use_json_format and attempt + 1 < max_attempts:
+                    use_json_format = False
+                    continue
+                raise LLMError(t("llm.bad_request_400", hint=hint))
+
+            if resp.status_code == 429:
+                snap = self.usage.get(provider) if provider else None
+                if _HARD_QUOTA_RE.search(resp.text) or (
+                    snap is not None and snap.is_hard_exhausted()
+                ):
+                    raise LLMQuotaExhaustedError(t("llm.rate_limit_429", hint=hint))
+                last_err = _TransientLLMError(t("llm.rate_limit_429", hint=hint))
+                if attempt + 1 >= max_attempts or time.monotonic() >= deadline:
+                    raise last_err
+                wait_s = min(3.0 * (attempt + 1), 10.0)
+                if snap is not None:
+                    rem = snap.remaining_reset_seconds()
+                    if rem is not None and 0 < rem <= 15:
+                        wait_s = rem + 0.5
+                self._sleep(wait_s, deadline)
+                continue
+
+            if resp.status_code >= 500:
+                last_err = _TransientLLMError(
+                    f"HTTP {resp.status_code}: {hint}"
+                )
+                if attempt + 1 >= max_attempts or time.monotonic() >= deadline:
+                    raise last_err
+                self._sleep(min(2.0 * (attempt + 1), 8.0), deadline)
+                continue
+
+            raise LLMError(f"HTTP {resp.status_code}: {hint}")
+
+        raise last_err or _TransientLLMError(
+            t("llm.ep_budget_exceeded", err="unknown")
+        )
+
+
+def _error_hint(resp: requests.Response) -> str:
+    try:
+        data = resp.json()
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"])[:200]
+            if isinstance(err, str):
+                return err[:200]
+            if data.get("message"):
+                return str(data["message"])[:200]
+    except (ValueError, TypeError, json.JSONDecodeError):
+        pass
+    return (resp.text or "").strip()[:200] or f"HTTP {resp.status_code}"

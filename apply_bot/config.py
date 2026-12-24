@@ -11,6 +11,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import set_language, t
 from .user_profile import UserProfile, PROFILE_FILE, TRACK_SERVICE, TRACK_TECHNICAL
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,12 +64,14 @@ def get_profile() -> UserProfile:
     global _profile_cache
     if _profile_cache is None:
         _profile_cache = UserProfile.load()
+        set_language(_profile_cache.language)
     return _profile_cache
 
 
 def set_profile(profile: UserProfile) -> None:
     global _profile_cache
     _profile_cache = profile
+    set_language(profile.language)
 
 
 def cv_for_track(track: str) -> Path | None:
@@ -86,8 +89,9 @@ def cv_for_track(track: str) -> Path | None:
             if cand.exists():
                 return cand
         log.warning(
-            "configured CV %r for the %s track was not found (looked in %s "
-            "and %s)", rel, track, CVS_DIR, ROOT)
+            t("config.cv_not_found", rel=rel, track=track,
+              cvs_dir=CVS_DIR, root=ROOT)
+        )
         return None
     return path
 
@@ -178,7 +182,7 @@ LLM_PRESETS = {
 def _preset_or_default(name: str) -> dict:
     preset = LLM_PRESETS.get(name)
     if preset is None:
-        log.warning("Unknown LLM preset %r - using pollinations defaults", name)
+        log.warning(t("config.unknown_preset", name=name))
         preset = LLM_PRESETS["pollinations"]
     return preset
 

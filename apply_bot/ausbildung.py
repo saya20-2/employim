@@ -12,6 +12,7 @@ the import graph acyclic.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import List, Optional, Sequence, Tuple
@@ -39,6 +40,7 @@ class Ausbildungsberuf:
     title: str
     track: str
     aliases: Tuple[str, ...] = ()
+    industries: Tuple[str, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -143,86 +145,140 @@ AUSBILDUNG_VOCABULARY: Tuple[Ausbildungsberuf, ...] = (
     # technical / IT / engineering / health
     Ausbildungsberuf("Fachinformatiker", TRACK_TECHNICAL,
                      ("it", "informatik", "informatiker", "software",
-                      "softwareentwicklung")),
+                      "softwareentwicklung"),
+                     ("8",)),
     Ausbildungsberuf("IT-Systemelektroniker", TRACK_TECHNICAL,
                      ("it systemelektronik", "systemelektroniker",
-                      "it techniker")),
+                      "it techniker"),
+                     ("8", "9")),
     Ausbildungsberuf("Informationselektroniker", TRACK_TECHNICAL,
-                     ("informationselektronik",)),
+                     ("informationselektronik",),
+                     ("8", "9", "6")),
     Ausbildungsberuf("Kfz-Mechatroniker", TRACK_TECHNICAL,
                      ("kfz", "kfz mechatronik", "automotive",
-                      "kraftfahrzeug")),
-    Ausbildungsberuf("Mechatroniker", TRACK_TECHNICAL, ("mechatronik",)),
+                      "kraftfahrzeug"),
+                     ("6", "9")),
+    Ausbildungsberuf("Mechatroniker", TRACK_TECHNICAL, ("mechatronik",),
+                     ("6", "9")),
     Ausbildungsberuf("Elektroniker", TRACK_TECHNICAL,
-                     ("elektro", "elektrotechnik")),
+                     ("elektro", "elektrotechnik"),
+                     ("6", "9")),
     Ausbildungsberuf("Industriemechaniker", TRACK_TECHNICAL,
-                     ("industriemechanik",)),
+                     ("industriemechanik",),
+                     ("6", "9")),
     Ausbildungsberuf("Zerspanungsmechaniker", TRACK_TECHNICAL,
-                     ("zerspanung",)),
+                     ("zerspanung",),
+                     ("6", "9")),
     Ausbildungsberuf("Tischler", TRACK_TECHNICAL,
-                     ("tischlerei", "carpenter")),
+                     ("tischlerei", "carpenter"),
+                     ("6",)),
     Ausbildungsberuf("Fluggeraetemechaniker", TRACK_TECHNICAL,
                      ("fluggeraetemechatroniker", "aviation", "aircraft",
-                      "flugmechaniker")),
+                      "flugmechaniker"),
+                     ("aviation", "9", "6")),
     Ausbildungsberuf("Mediengestalter", TRACK_TECHNICAL,
-                     ("medien", "mediengestaltung", "media designer")),
-    Ausbildungsberuf("Bankkaufmann", TRACK_TECHNICAL, ("bank", "banking")),
+                     ("medien", "mediengestaltung", "media designer"),
+                     ("media", "12")),
+    Ausbildungsberuf("Bankkaufmann", TRACK_TECHNICAL, ("bank", "banking"),
+                     ("1",)),
     Ausbildungsberuf("Steuerfachangestellter", TRACK_TECHNICAL,
-                     ("steuer", "steuerfach", "tax")),
+                     ("steuer", "steuerfach", "tax"),
+                     ("15", "1")),
     Ausbildungsberuf("Rechtsanwaltsfachangestellter", TRACK_TECHNICAL,
-                     ("rechtsanwalt", "legal")),
+                     ("rechtsanwalt", "legal"),
+                     ("15",)),
     Ausbildungsberuf("Pflegefachmann", TRACK_TECHNICAL,
-                     ("pflege", "nursing", "pflegefachkraft")),
+                     ("pflege", "nursing", "pflegefachkraft"),
+                     ("2", "27")),
     Ausbildungsberuf("Gesundheits- und Krankenpfleger", TRACK_TECHNICAL,
-                     ("krankenpfleger", "krankenpflege", "nurse")),
-    Ausbildungsberuf("Altenpfleger", TRACK_TECHNICAL, ("altenpflege",)),
+                     ("krankenpfleger", "krankenpflege", "nurse"),
+                     ("2", "27")),
+    Ausbildungsberuf("Altenpfleger", TRACK_TECHNICAL, ("altenpflege",),
+                     ("2", "27")),
     Ausbildungsberuf("Pharmazeutisch-technischer Assistent", TRACK_TECHNICAL,
-                     ("pta", "pharmazie")),
+                     ("pta", "pharmazie"),
+                     ("2", "23", "16")),
     Ausbildungsberuf("Zahnmedizinischer Fachangestellter", TRACK_TECHNICAL,
-                     ("zmf", "zahnmedizin", "dental")),
+                     ("zmf", "zahnmedizin", "dental"),
+                     ("23", "27", "2")),
     Ausbildungsberuf("Notfallsanitaeter", TRACK_TECHNICAL,
-                     ("rettungsdienst", "rettungssanitaeter", "paramedic")),
+                     ("rettungsdienst", "rettungssanitaeter", "paramedic"),
+                     ("2", "27")),
     Ausbildungsberuf("Medizinische Fachangestellte", TRACK_TECHNICAL,
-                     ("mfa", "arztpraxis", "medical assistant")),
+                     ("mfa", "arztpraxis", "medical assistant"),
+                     ("23", "27", "2")),
     # service / retail / gastronomy / logistics / administration
     Ausbildungsberuf("Kellner", TRACK_SERVICE,
-                     ("waiter", "kellnerin", "servicekraft")),
+                     ("waiter", "kellnerin", "servicekraft"),
+                     ("3",)),
     Ausbildungsberuf("Fachkraft im Gastgewerbe", TRACK_SERVICE,
-                     ("gastgewerbe", "gastronomie", "gastro")),
+                     ("gastgewerbe", "gastronomie", "gastro"),
+                     ("3",)),
     Ausbildungsberuf("Restaurantfachmann", TRACK_SERVICE,
-                     ("restaurant", "restaurantfachkraft")),
+                     ("restaurant", "restaurantfachkraft"),
+                     ("3",)),
     Ausbildungsberuf("Hotelfachmann", TRACK_SERVICE,
-                     ("hotel", "hotellerie")),
+                     ("hotel", "hotellerie"),
+                     ("3",)),
     Ausbildungsberuf("Systemgastronom", TRACK_SERVICE,
-                     ("systemgastronomie",)),
-    Ausbildungsberuf("Koch", TRACK_SERVICE, ("cook", "cuisine")),
+                     ("systemgastronomie",),
+                     ("3",)),
+    Ausbildungsberuf("Koch", TRACK_SERVICE, ("cook", "cuisine"),
+                     ("3",)),
     Ausbildungsberuf("Baecker", TRACK_SERVICE,
-                     ("baeckerei", "baking", "baker")),
-    Ausbildungsberuf("Konditor", TRACK_SERVICE, ("konditorei", "pastry")),
-    Ausbildungsberuf("Industriekaufmann", TRACK_SERVICE, ("industrie",)),
+                     ("baeckerei", "baking", "baker"),
+                     ("6", "3")),
+    Ausbildungsberuf("Konditor", TRACK_SERVICE, ("konditorei", "pastry"),
+                     ("6", "3")),
+    Ausbildungsberuf("Industriekaufmann", TRACK_SERVICE, ("industrie",),
+                     ("4", "7", "11", "1", "10", "18")),
     Ausbildungsberuf("Einzelhandelskaufmann", TRACK_SERVICE,
-                     ("einzelhandel", "retail", "handel")),
+                     ("einzelhandel", "retail", "handel"),
+                     ("4",)),
     Ausbildungsberuf("Gross- und Aussenhandelskaufmann", TRACK_SERVICE,
-                     ("grosshandel", "wholesale", "aussenhandel")),
+                     ("grosshandel", "wholesale", "aussenhandel"),
+                     ("4", "11", "5")),
     Ausbildungsberuf("Fachlagerist", TRACK_SERVICE,
-                     ("lager", "lagerwirtschaft", "warehouse")),
+                     ("lager", "lagerwirtschaft", "warehouse"),
+                     ("5", "11")),
     Ausbildungsberuf("Berufskraftfahrer", TRACK_SERVICE,
-                     ("lkw", "fahrer", "truck driver")),
+                     ("lkw", "fahrer", "truck driver"),
+                     ("5",)),
     Ausbildungsberuf("Kaufmann fuer Spedition und Logistikdienstleistung",
                      TRACK_SERVICE,
-                     ("spedition", "logistik", "freight forwarding")),
+                     ("spedition", "logistik", "freight forwarding"),
+                     ("5",)),
     Ausbildungsberuf("Kaufmann fuer Bueromanagement", TRACK_SERVICE,
                      ("bueromanagement", "office management", "buero",
-                      "office")),
+                      "office"),
+                     ("7", "10", "13", "14", "18")),
     Ausbildungsberuf("Erzieher", TRACK_SERVICE,
-                     ("erziehung", "kita", "educator")),
+                     ("erziehung", "kita", "educator"),
+                     ("2", "17")),
     # Broad commercial request, not a concrete occupation: sent to the
     # portal as-is it mostly matches retail postings, so it is expanded to
     # SALES_COMMERCIAL_OCCUPATIONS at fetch time and retail hits are opted
     # out (see resolve_ausbildung_queries / is_retail_posting).
     Ausbildungsberuf("Kaufmaennische Ausbildung", TRACK_SERVICE,
-                     ("kaufmaennisch", "commercial")),
+                     ("kaufmaennisch", "commercial"),
+                     ("1", "4", "7", "10", "11", "13", "14", "18")),
 )
+
+
+def occupations_for_industries(
+    group_ids: Sequence[str],
+) -> Tuple[Ausbildungsberuf, ...]:
+    """Return training occupations matching any of the selected industry IDs.
+
+    An empty selection means no industry filter, returning the full vocabulary.
+    """
+    if not group_ids:
+        return AUSBILDUNG_VOCABULARY
+    selected = set(group_ids)
+    return tuple(
+        occ for occ in AUSBILDUNG_VOCABULARY
+        if any(gid in selected for gid in occ.industries)
+    )
 
 
 def _similarity(a: str, b: str) -> float:
@@ -237,10 +293,14 @@ def _similarity(a: str, b: str) -> float:
     return ratio
 
 
-def match_ausbildung_title(text: str) -> Tuple[Optional[Ausbildungsberuf], float]:
+def match_ausbildung_title(
+    text: str,
+    candidates: Optional[Sequence[Ausbildungsberuf]] = None,
+) -> Tuple[Optional[Ausbildungsberuf], float]:
     """Best fuzzy match among training occupations, with score."""
+    pool = AUSBILDUNG_VOCABULARY if candidates is None else candidates
     best, best_score = None, 0.0
-    for entry in AUSBILDUNG_VOCABULARY:
+    for entry in pool:
         for cand in (entry.title, *entry.aliases):
             score = _similarity(text, cand)
             if score > best_score:
@@ -264,6 +324,47 @@ RETAIL_TITLE_FRAGMENTS: Tuple[str, ...] = (
     "einzelhandel", "einzelhaendl", "retail",
 )
 
+_OCCUPATION_EXCLUDE_PATTERNS: dict[str, str] = {
+    "Fachinformatiker": r"\bfachinformatiker\w*\b",
+    "IT-Systemelektroniker": r"\bit\s*system\s*elektroniker\w*\b",
+    "Informationselektroniker": r"\binformationselektroniker\w*\b",
+    "Kfz-Mechatroniker": r"\b(?:kfz|kraftfahrzeug)\s*mechatroniker\w*\b",
+    "Mechatroniker": r"(?<!kfz )(?<!kraftfahrzeug )\bmechatroniker\w*\b",
+    "Elektroniker": r"(?<!it system )\belektroniker\w*\b",
+    "Industriemechaniker": r"\bindustriemechaniker\w*\b",
+    "Zerspanungsmechaniker": r"\bzerspanungsmechaniker\w*\b",
+    "Tischler": r"\b(?:tischler|schreiner)\w*\b",
+    "Fluggeraetemechaniker": r"\bfluggeraetemecha\w*\b",
+    "Mediengestalter": r"\bmediengestalter\w*\b",
+    "Bankkaufmann": r"\bbankkauf\w+\b",
+    "Steuerfachangestellter": r"\bsteuerfachangestellt\w*\b",
+    "Rechtsanwaltsfachangestellter": r"\brechtsanwaltsfachangestellt\w*\b",
+    "Pflegefachmann": r"\bpflegefach(?:mann|frau|kraft|kraefte)\b",
+    "Gesundheits- und Krankenpfleger": r"\b(?:gesundheits und )?krankenpfleg\w*\b",
+    "Altenpfleger": r"\baltenpfleg\w*\b",
+    "Pharmazeutisch-technischer Assistent": r"\b(?:pharmazeutisch technisch\w* assistent\w*|pta)\b",
+    "Zahnmedizinischer Fachangestellter": r"\b(?:zahnmedizinisch\w* fachangestellt\w*|zfa|zmf)\b",
+    "Notfallsanitaeter": r"\bnotfallsanitaeter\w*\b",
+    "Medizinische Fachangestellte": r"\b(?:medizinisch\w* fachangestellt\w*|mfa)\b",
+    "Kellner": r"\bkellner\w*\b",
+    "Fachkraft im Gastgewerbe": r"\b(?:fachkraft im )?gastgewerbe\w*\b",
+    "Restaurantfachmann": r"\brestaurantfach\w*\b",
+    "Hotelfachmann": r"\bhotelfach\w*\b",
+    "Systemgastronom": r"\bsystemgastronom\w*\b",
+    "Koch": r"\b(?:koch|koechin|koechinnen)\b",
+    "Baecker": r"\bbaecker\w*\b",
+    "Konditor": r"\bkonditor\w*\b",
+    "Industriekaufmann": r"\bindustriekauf\w+\b",
+    "Einzelhandelskaufmann": r"\beinzelhandel\w*\b",
+    "Gross- und Aussenhandelskaufmann": r"\b(?:gross und )?aussenhandel\w*\b",
+    "Fachlagerist": r"\b(?:fach)?lagerist\w*\b",
+    "Berufskraftfahrer": r"\bberufskraftfahrer\w*\b",
+    "Kaufmann fuer Spedition und Logistikdienstleistung": r"\b(?:spedition und logistik\w*|speditionskauf\w*)\b",
+    "Kaufmann fuer Bueromanagement": r"\b(?:bueromanagement|buerokauf\w+)\b",
+    "Erzieher": r"\berzieher\w*\b",
+    "Kaufmaennische Ausbildung": r"\b(?:kaufmann\w*|kauffrau\w*|kaufleute|kaufmaennisch\w*|einzelhandel\w*)\b",
+}
+
 
 def is_retail_posting(title: str) -> bool:
     """True for retail-flavoured training postings (Kaufmann/-frau im
@@ -271,6 +372,44 @@ def is_retail_posting(title: str) -> bool:
     from .umlaute import fold
     folded = fold(title or "")
     return any(frag in folded for frag in RETAIL_TITLE_FRAGMENTS)
+
+
+def is_excluded_ausbildung(title: str, excluded: Sequence[str]) -> bool:
+    """True when a posting title matches any excluded training occupation."""
+    if not excluded or not title:
+        return False
+    from .umlaute import fold
+    folded = fold(title)
+    for exc in excluded:
+        if not exc:
+            continue
+        pattern = _OCCUPATION_EXCLUDE_PATTERNS.get(exc)
+        if pattern:
+            if re.search(pattern, folded):
+                return True
+        else:
+            fe = fold(exc)
+            if fe and re.search(rf"\b{re.escape(fe)}\w*\b", folded):
+                return True
+    return False
+
+
+def is_excluded_extra_industry(title: str,
+                               excluded_ids: Sequence[str]) -> bool:
+    """True when a posting title belongs to an excluded ExtraIndustry."""
+    if not excluded_ids or not title:
+        return False
+    from .umlaute import fold
+    folded = fold(title)
+    for gid in excluded_ids:
+        extra = extra_by_id(gid)
+        if extra is None:
+            continue
+        for kw in (extra.keyword, *extra.aliases):
+            fk = fold(kw)
+            if fk and re.search(rf"\b{re.escape(fk)}\w*\b", folded):
+                return True
+    return False
 
 
 def resolve_ausbildung_queries(

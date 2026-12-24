@@ -20,6 +20,8 @@ from typing import Optional
 
 import requests
 
+from .i18n import t
+
 log = logging.getLogger(__name__)
 
 _WIDTH = 20
@@ -61,22 +63,26 @@ class UsageSnapshot:
 
 
 def format_reset_time(seconds: Optional[float]) -> str:
-    """Format seconds into a human-readable string like '3h 24m' or 'in 14m'."""
+    """Format seconds into a human-readable string like '3h 24m' or '3Std. 24Min.'."""
     if seconds is None or seconds <= 0:
         return ""
+    u_d = t("usage.unit.d")
+    u_h = t("usage.unit.h")
+    u_m = t("usage.unit.m")
+    u_s = t("usage.unit.s")
     seconds = int(seconds)
     if seconds < 60:
-        return f"{seconds}s"
+        return f"{seconds}{u_s}"
     minutes = seconds // 60
     if minutes < 60:
-        return f"{minutes}m"
+        return f"{minutes}{u_m}"
     hours = minutes // 60
     minutes = minutes % 60
     if hours < 24:
-        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+        return f"{hours}{u_h} {minutes}{u_m}" if minutes else f"{hours}{u_h}"
     days = hours // 24
     hours = hours % 24
-    return f"{days}d {hours}h" if hours else f"{days}d"
+    return f"{days}{u_d} {hours}{u_h}" if hours else f"{days}{u_d}"
 
 
 def render_usage_bar(snapshots: list[UsageSnapshot], *,
@@ -87,7 +93,7 @@ def render_usage_bar(snapshots: list[UsageSnapshot], *,
         if not snap.provider:
             continue
         if snap.limit <= 0:
-            lines.append(f"  {snap.provider}: no limit info available")
+            lines.append(f"  {snap.provider}: {t('usage.no_limit')}")
             continue
 
         pct = snap.fraction_used * 100
@@ -97,10 +103,11 @@ def render_usage_bar(snapshots: list[UsageSnapshot], *,
         if snap.exhausted and not show_exhausted:
             continue
 
-        status = "EXHAUSTED" if snap.exhausted else f"{pct:.0f}%"
+        status = t("usage.exhausted") if snap.exhausted else f"{pct:.0f}%"
         reset_str = ""
         if snap.reset_seconds and snap.reset_seconds > 0:
-            reset_str = f"  resets in {format_reset_time(snap.reset_seconds)}"
+            reset_str = t("usage.resets_in",
+                          time=format_reset_time(snap.reset_seconds))
 
         lines.append(
             f"  {snap.provider}: [{bar}] {snap.used}/{snap.limit} ({status}){reset_str}"

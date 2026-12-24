@@ -163,17 +163,37 @@ def collect_jobs(settings: Settings, boards: list[str],
 
     if user.country == "germany" and \
             user.expertise_level in ("ausbildung", "duales_studium"):
-        from .ausbildung import (extra_by_id, is_duales_studium,
+        from .ausbildung import (BERUFSGRUPPEN, extra_by_id, is_duales_studium,
+                                 is_excluded_ausbildung,
+                                 is_excluded_extra_industry,
                                  is_retail_posting,
                                  resolve_ausbildung_queries,
                                  resolve_ausbildung_track)
-        group_ids = [g for g in user.ausbildung_berufsgruppen
-                     if g.isdigit()]
-        extra_keywords = [extra_by_id(g).keyword
-                          for g in user.ausbildung_berufsgruppen
-                          if not g.isdigit() and extra_by_id(g)]
+        excluded_groups = set(user.ausbildung_excluded_berufsgruppen or ())
+        if user.ausbildung_berufsgruppen:
+            group_ids = [g for g in user.ausbildung_berufsgruppen
+                         if g.isdigit() and g not in excluded_groups]
+            extra_keywords = [extra_by_id(g).keyword
+                              for g in user.ausbildung_berufsgruppen
+                              if not g.isdigit() and g not in excluded_groups
+                              and extra_by_id(g)]
+        elif excluded_groups:
+            group_ids = [g.id for g in BERUFSGRUPPEN
+                         if g.id not in excluded_groups]
+            extra_keywords = []
+        else:
+            group_ids = []
+            extra_keywords = []
+
+        excluded_occs = list(user.ausbildung_excluded_positions or ())
         occupation_keywords, exclude_retail = resolve_ausbildung_queries(
             user.ausbildung_positions)
+        if excluded_occs and occupation_keywords:
+            occupation_keywords = [
+                kw for kw in occupation_keywords
+                if not is_excluded_ausbildung(kw, excluded_occs)
+            ]
+
         level = user.expertise_level
         log.info("%s mode: fetching training postings from "
                  "meine-ausbildung-in-deutschland.de ...", level)
@@ -201,13 +221,19 @@ def collect_jobs(settings: Settings, boards: list[str],
         include_ds = (level == "duales_studium"
                       or user.ausbildung_include_duales_studium)
         kept: list[JobPosting] = []
-        dropped_ds = dropped_retail = 0
+        dropped_ds = dropped_retail = dropped_excluded = 0
         for job in found:
             if is_duales_studium(job.title) and not include_ds:
                 dropped_ds += 1
                 continue
             if exclude_retail and is_retail_posting(job.title):
                 dropped_retail += 1
+                continue
+            if excluded_occs and is_excluded_ausbildung(job.title, excluded_occs):
+                dropped_excluded += 1
+                continue
+            if excluded_groups and is_excluded_extra_industry(job.title, excluded_groups):
+                dropped_excluded += 1
                 continue
             if not job.track:
                 job.track = resolve_ausbildung_track(
@@ -217,6 +243,9 @@ def collect_jobs(settings: Settings, boards: list[str],
             log.info("  filtered out %d Duales-Studium posting(s)", dropped_ds)
         if dropped_retail:
             log.info("  filtered out %d retail posting(s)", dropped_retail)
+        if dropped_excluded:
+            log.info("  filtered out %d excluded occupation/industry posting(s)",
+                     dropped_excluded)
         jobs.extend(kept)
     else:
         all_profiles = refresh_search_profiles()
